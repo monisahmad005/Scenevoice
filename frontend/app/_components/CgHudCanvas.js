@@ -3,17 +3,24 @@
 import { useEffect, useRef } from "react";
 import { BOX_COLORS, position } from "../_lib/narration";
 
-// Standard MediaPipe 21-point hand skeleton bone connections.
+// Standard MediaPipe 21-point hand skeleton connections.
 const HAND_CONNECTIONS = [
-  [0, 1], [1, 2], [2, 3], [3, 4],       // thumb
-  [0, 5], [5, 6], [6, 7], [7, 8],       // index
-  [5, 9], [9, 10], [10, 11], [11, 12],  // middle
-  [9, 13], [13, 14], [14, 15], [15, 16],// ring
-  [13, 17], [17, 18], [18, 19], [19, 20], // pinky
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [0, 5], [5, 6], [6, 7], [7, 8],
+  [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16],
+  [13, 17], [17, 18], [18, 19], [19, 20],
   [0, 17],
 ];
 
-// Perceptually smooth proximity color ramp (far cool indigo -> mid teal -> close amber -> urgent coral).
+// MediaPipe 33-point full-body pose skeleton connections.
+const POSE_CONNECTIONS = [
+  [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
+  [11, 23], [12, 24], [23, 24],
+  [23, 25], [25, 27], [24, 26], [26, 28],
+  [15, 17], [15, 19], [16, 18], [16, 20],
+];
+
 function heatColor(value) {
   const v = Math.max(0, Math.min(1, value));
   if (v < 0.33) {
@@ -25,14 +32,13 @@ function heatColor(value) {
     return [Math.round(40 + t * 210), Math.round(200 - t * 25), Math.round(200 - t * 155), 0.28 + t * 0.14];
   }
   const t = (v - 0.66) / 0.34;
-  return [255, Math.round(175 - t * 105), Math.round(45 + t * 40), 0.40 + t * 0.18];
+  return [255, Math.round(175 - t * 105), Math.round(45 + t * 40), 0.4 + t * 0.18];
 }
 
 function drawDepthHeatmap(ctx, grid, destX, destY, destW, destH) {
   if (!Array.isArray(grid) || !grid.length || !Array.isArray(grid[0])) return;
   const gh = grid.length;
   const gw = grid[0].length;
-  // Render to tiny offscreen canvas, then draw bilinearly upscaled for buttery smooth GPU-friendly shading
   const off = document.createElement("canvas");
   off.width = gw;
   off.height = gh;
@@ -57,12 +63,99 @@ function drawDepthHeatmap(ctx, grid, destX, destY, destW, destH) {
   ctx.restore();
 }
 
+function drawMotionRegion(ctx, motionState, destX, destY, destW, destH) {
+  if (!motionState?.active || !motionState.box) return;
+  const { x, y, w, h } = motionState.box;
+  const rx = destX + x * destW;
+  const ry = destY + y * destH;
+  const rw = w * destW;
+  const rh = h * destH;
+  ctx.save();
+  ctx.strokeStyle = "rgba(255, 216, 77, 0.85)";
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 4]);
+  ctx.strokeRect(rx, ry, rw, rh);
+  ctx.setLineDash([]);
+  if (motionState.direction) {
+    const cx = rx + rw / 2;
+    const cy = ry + rh / 2;
+    const dir = motionState.direction === "right" ? 1 : -1;
+    ctx.strokeStyle = "#ffd84d";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx - dir * 18, cy);
+    ctx.lineTo(cx + dir * 22, cy);
+    ctx.lineTo(cx + dir * 13, cy - 8);
+    ctx.moveTo(cx + dir * 22, cy);
+    ctx.lineTo(cx + dir * 13, cy + 8);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawPoseOverlay(ctx, poseState, destX, destY, destW, destH) {
+  const poses = poseState?.poses;
+  if (!poses?.length) return;
+  ctx.save();
+  poses.forEach((landmarks, pIdx) => {
+    const isUrgent = poseState.action === "fallen" || poseState.action === "approaching";
+    const boneColor = isUrgent ? "#ff5c72" : pIdx === 0 ? "#b3a6ff" : "#56b4e9";
+    ctx.strokeStyle = boneColor;
+    ctx.lineWidth = Math.max(2.5, destW / 210);
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    for (const [a, b] of POSE_CONNECTIONS) {
+      const la = landmarks[a];
+      const lb = landmarks[b];
+      if (!la || !lb) continue;
+      if ((la.visibility != null && la.visibility < 0.25) || (lb.visibility != null && lb.visibility < 0.25)) continue;
+      ctx.moveTo(destX + la.x * destW, destY + la.y * destH);
+      ctx.lineTo(destX + lb.x * destW, destY + lb.y * destH);
+    }
+    ctx.stroke();
+
+    const r = Math.max(3, destW / 180);
+    for (let i = 11; i <= 28; i += 1) {
+      const pt = landmarks[i];
+      if (!pt || (pt.visibility != null && pt.visibility < 0.25)) continue;
+      ctx.beginPath();
+      ctx.fillStyle = i === 15 || i === 16 ? "#ffd84d" : "#ffffff";
+      ctx.arc(destX + pt.x * destW, destY + pt.y * destH, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Activity label badge hovering above primary person's shoulders
+    if (pIdx === 0 && poseState.label) {
+      const ls = landmarks[11];
+      const rs = landmarks[12];
+      const anchorX = ls && rs ? ((ls.x + rs.x) / 2) * destW + destX : destX + destW / 2;
+      const anchorY = ls && rs ? Math.min(ls.y, rs.y) * destH + destY - 22 : destY + 34;
+      const tag = `Activity: ${poseState.label}`;
+      ctx.font = `700 ${Math.max(12, Math.min(16, Math.round(destW / 44)))}px var(--font-sans), sans-serif`;
+      const tw = ctx.measureText(tag).width + 18;
+      const th = 26;
+      const bx = Math.max(destX + 4, Math.min(destX + destW - tw - 4, anchorX - tw / 2));
+      const by = Math.max(destY + 4, anchorY - th / 2);
+      ctx.fillStyle = isUrgent ? "#ff5c72" : "rgba(11, 17, 32, 0.9)";
+      ctx.beginPath();
+      ctx.roundRect(bx, by, tw, th, 8);
+      ctx.fill();
+      ctx.strokeStyle = isUrgent ? "#fff" : "#b3a6ff";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = isUrgent ? "#fff" : "#e5ddff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(tag, bx + tw / 2, by + th / 2 + 0.5);
+    }
+  });
+  ctx.restore();
+}
+
 function drawHandOverlay(ctx, gestureState, destX, destY, destW, destH) {
   const landmarks = gestureState?.landmarks;
   if (!landmarks?.length) return;
-
   ctx.save();
-  // Bones
   ctx.lineWidth = Math.max(2, destW / 240);
   ctx.strokeStyle = "#4fe3c1";
   ctx.lineCap = "round";
@@ -75,20 +168,14 @@ function drawHandOverlay(ctx, gestureState, destX, destY, destW, destH) {
     ctx.lineTo(destX + lb.x * destW, destY + lb.y * destH);
   }
   ctx.stroke();
-
-  // Joints
   const radius = Math.max(3, destW / 180);
   for (let i = 0; i < landmarks.length; i += 1) {
     const pt = landmarks[i];
-    const px = destX + pt.x * destW;
-    const py = destY + pt.y * destH;
     ctx.beginPath();
     ctx.fillStyle = i === 0 || i === 4 || i === 8 || i === 12 || i === 16 || i === 20 ? "#ffd84d" : "#ffffff";
-    ctx.arc(px, py, radius, 0, Math.PI * 2);
+    ctx.arc(destX + pt.x * destW, destY + pt.y * destH, radius, 0, Math.PI * 2);
     ctx.fill();
   }
-
-  // Radial hold-to-confirm progress ring around palm center (landmark 9)
   const palm = landmarks[9] || landmarks[0];
   if (palm && gestureState.progress > 0 && gestureState.label) {
     const cx = destX + palm.x * destW;
@@ -99,13 +186,11 @@ function drawHandOverlay(ctx, gestureState, destX, destY, destW, destH) {
     ctx.lineWidth = 6;
     ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
     ctx.stroke();
-
     ctx.beginPath();
     ctx.strokeStyle = "#4fe3c1";
     ctx.lineWidth = 4;
     ctx.arc(cx, cy, ringR, -Math.PI / 2, -Math.PI / 2 + gestureState.progress * Math.PI * 2);
     ctx.stroke();
-
     ctx.font = `700 ${Math.max(12, Math.round(destW / 46))}px var(--font-sans), sans-serif`;
     const tag = gestureState.actionLabel || gestureState.label;
     const tw = ctx.measureText(tag).width + 16;
@@ -121,12 +206,7 @@ function drawHandOverlay(ctx, gestureState, destX, destY, destW, destH) {
   ctx.restore();
 }
 
-/**
- * DPR-scaled Computer Graphics HUD overlay layered precisely over an object-contain frame.
- * Supports smooth bilinear depth heatmap, tracked boxes with distance/clock tags & approach
- * arrows, OCR text boxes, and live 21-point MediaPipe hand skeleton + radial hold ring.
- */
-export default function CgHudCanvas({ overlay, hudMode = "all", highlight = null, findTarget = "", gestureState = null }) {
+export default function CgHudCanvas({ overlay, hudMode = "all", highlight = null, findTarget = "", gestureState = null, poseState = null, motionState = null }) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
@@ -148,8 +228,6 @@ export default function CgHudCanvas({ overlay, hudMode = "all", highlight = null
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cw, ch);
 
-      if (hudMode === "off" && !gestureState?.landmarks?.length) return;
-
       const frame = overlay?.frame || { w: 16, h: 9 };
       const scale = Math.min(cw / frame.w, ch / frame.h);
       const dw = frame.w * scale;
@@ -157,99 +235,83 @@ export default function CgHudCanvas({ overlay, hudMode = "all", highlight = null
       const dx = (cw - dw) / 2;
       const dy = (ch - dh) / 2;
 
-      // 1. Bilinear depth/proximity heatmap
-      if ((hudMode === "depth" || hudMode === "all") && overlay?.depth_grid?.length) {
-        drawDepthHeatmap(ctx, overlay.depth_grid, dx, dy, dw, dh);
-      }
-
-      // 2. Tracked object & OCR boxes with metric distance, clock direction & approach vector
-      if (hudMode === "boxes" || hudMode === "all") {
-        const textItems = overlay?.text || [];
-        ctx.save();
-        for (const item of textItems) {
-          const [tx, ty, tw, th] = item.box || [];
-          if (!tw || !th) continue;
-          const rx = dx + tx * scale;
-          const ry = dy + ty * scale;
-          const rw = tw * scale;
-          const rh = th * scale;
-          ctx.fillStyle = "rgba(255,199,106,0.14)";
-          ctx.fillRect(rx, ry, rw, rh);
-          ctx.setLineDash([6, 4]);
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = "#FFC76A";
-          ctx.strokeRect(rx, ry, rw, rh);
-          ctx.setLineDash([]);
+      if (hudMode !== "off") {
+        if ((hudMode === "depth" || hudMode === "all") && overlay?.depth_grid?.length) {
+          drawDepthHeatmap(ctx, overlay.depth_grid, dx, dy, dw, dh);
         }
-        ctx.restore();
 
-        const objects = overlay?.objects || [];
-        const lowerTarget = (findTarget || "").toLowerCase().trim();
-        objects.forEach((object, index) => {
-          const [ox, oy, ow, oh] = object.box || [];
-          if (!ow || !oh) return;
-          const rx = dx + ox * scale;
-          const ry = dy + oy * scale;
-          const rw = ow * scale;
-          const rh = oh * scale;
-          const isMatch = lowerTarget && object.label.toLowerCase().includes(lowerTarget);
-          const color = object.approaching ? "#ff5c72" : isMatch ? "#ffe600" : BOX_COLORS[index % BOX_COLORS.length];
-          const dimmed = highlight !== null && highlight !== index;
-          const where = position(object.box, frame, object.position);
-          const tag = `${object.label} · ${where.distance_m.toFixed(1)}m · ${Math.round((object.confidence || 0) * 100)}%`;
-
+        if (hudMode === "boxes" || hudMode === "all") {
+          const textItems = overlay?.text || [];
           ctx.save();
-          ctx.globalAlpha = dimmed ? 0.28 : object.confirmed === false ? 0.55 : 1;
-
-          // Subtle outline halo for contrast on bright/dark video
-          ctx.lineWidth = highlight === index || isMatch ? 5.5 : 4;
-          ctx.strokeStyle = "rgba(0,0,0,0.6)";
-          ctx.beginPath();
-          ctx.roundRect(rx, ry, rw, rh, 8);
-          ctx.stroke();
-
-          ctx.lineWidth = highlight === index || isMatch ? 3 : 2.2;
-          ctx.strokeStyle = color;
-          if (object.confirmed === false) ctx.setLineDash([5, 5]);
-          ctx.beginPath();
-          ctx.roundRect(rx, ry, rw, rh, 8);
-          ctx.stroke();
-          ctx.setLineDash([]);
-
-          if (highlight === index || object.approaching || isMatch) {
-            ctx.fillStyle = `${color}26`;
-            ctx.fill();
-          }
-
-          // Label pill
-          ctx.font = `700 ${Math.max(11, Math.min(15, Math.round(dw / 56)))}px var(--font-sans), sans-serif`;
-          const pillW = Math.min(dw - 8, ctx.measureText(tag).width + 14);
-          const pillH = 22;
-          const pillY = ry - pillH - 4 < dy ? ry + 4 : ry - pillH - 4;
-          ctx.fillStyle = color;
-          ctx.beginPath();
-          ctx.roundRect(rx, pillY, pillW, pillH, 6);
-          ctx.fill();
-          ctx.fillStyle = "#08101d";
-          ctx.textBaseline = "middle";
-          ctx.fillText(tag, rx + 7, pillY + pillH / 2 + 0.5, pillW - 12);
-
-          // Approach indicator chevron at top-right corner
-          if (object.approaching) {
-            ctx.fillStyle = "#ff5c72";
-            ctx.beginPath();
-            ctx.arc(rx + rw - 10, ry + 10, 7, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.fillStyle = "#fff";
-            ctx.font = "900 10px sans-serif";
-            ctx.textAlign = "center";
-            ctx.fillText("!", rx + rw - 10, ry + 10.5);
+          for (const item of textItems) {
+            const [tx, ty, tw, th] = item.box || [];
+            if (!tw || !th) continue;
+            const rx = dx + tx * scale;
+            const ry = dy + ty * scale;
+            ctx.fillStyle = "rgba(255,199,106,0.14)";
+            ctx.fillRect(rx, ry, tw * scale, th * scale);
+            ctx.setLineDash([6, 4]);
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = "#FFC76A";
+            ctx.strokeRect(rx, ry, tw * scale, th * scale);
+            ctx.setLineDash([]);
           }
           ctx.restore();
-        });
+
+          const objects = overlay?.objects || [];
+          const lowerTarget = (findTarget || "").toLowerCase().trim();
+          objects.forEach((object, index) => {
+            const [ox, oy, ow, oh] = object.box || [];
+            if (!ow || !oh) return;
+            const rx = dx + ox * scale;
+            const ry = dy + oy * scale;
+            const rw = ow * scale;
+            const rh = oh * scale;
+            const isMatch = lowerTarget && object.label.toLowerCase().includes(lowerTarget);
+            const color = object.approaching ? "#ff5c72" : isMatch ? "#ffe600" : BOX_COLORS[index % BOX_COLORS.length];
+            const dimmed = highlight !== null && highlight !== index;
+            const where = position(object.box, frame, object.position);
+            const actTag = object.activity && object.activity !== "stationary" ? ` · ${object.activity.replace(/_/g, " ")}` : "";
+            const tag = `${object.label} · ${where.distance_m.toFixed(1)}m${actTag}`;
+
+            ctx.save();
+            ctx.globalAlpha = dimmed ? 0.28 : object.confirmed === false ? 0.55 : 1;
+            ctx.lineWidth = highlight === index || isMatch ? 5.5 : 4;
+            ctx.strokeStyle = "rgba(0,0,0,0.6)";
+            ctx.beginPath();
+            ctx.roundRect(rx, ry, rw, rh, 8);
+            ctx.stroke();
+            ctx.lineWidth = highlight === index || isMatch ? 3 : 2.2;
+            ctx.strokeStyle = color;
+            if (object.confirmed === false) ctx.setLineDash([5, 5]);
+            ctx.beginPath();
+            ctx.roundRect(rx, ry, rw, rh, 8);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            ctx.font = `700 ${Math.max(11, Math.min(15, Math.round(dw / 56)))}px var(--font-sans), sans-serif`;
+            const pillW = Math.min(dw - 8, ctx.measureText(tag).width + 14);
+            const pillH = 22;
+            const pillY = ry - pillH - 4 < dy ? ry + 4 : ry - pillH - 4;
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.roundRect(rx, pillY, pillW, pillH, 6);
+            ctx.fill();
+            ctx.fillStyle = "#08101d";
+            ctx.textBaseline = "middle";
+            ctx.fillText(tag, rx + 7, pillY + pillH / 2 + 0.5, pillW - 12);
+            ctx.restore();
+          });
+        }
       }
 
-      // 3. Hand skeleton overlay (always rendered when hand tracking is active)
+      // Real-time activity overlays (motion fallback + 33-point human pose skeleton)
+      if (!poseState?.poses?.length && motionState?.active) {
+        drawMotionRegion(ctx, motionState, dx, dy, dw, dh);
+      }
+      if (poseState?.poses?.length) {
+        drawPoseOverlay(ctx, poseState, dx, dy, dw, dh);
+      }
       if (gestureState?.landmarks?.length) {
         drawHandOverlay(ctx, gestureState, dx, dy, dw, dh);
       }
@@ -259,7 +321,7 @@ export default function CgHudCanvas({ overlay, hudMode = "all", highlight = null
     const ro = new ResizeObserver(render);
     ro.observe(parent);
     return () => ro.disconnect();
-  }, [overlay, hudMode, highlight, findTarget, gestureState]);
+  }, [overlay, hudMode, highlight, findTarget, gestureState, poseState, motionState]);
 
   return (
     <canvas

@@ -1,7 +1,7 @@
 "use client";
 
-import { CircleHelp, Ear, Settings2 } from "lucide-react";
-import { Dot, IconButton } from "./ui";
+import { CircleHelp, Ear, MicOff, Settings2 } from "lucide-react";
+import { Dot, IconButton, cx } from "./ui";
 
 export function LogoMark({ className = "h-10 w-10" }) {
   return (
@@ -25,7 +25,6 @@ export function serviceSummary(health) {
   if (!health) return { tone: "idle", text: "Connecting", detail: "Checking the scene service" };
   if (!health.online) return { tone: "danger", text: "Service offline", detail: "Start the backend on port 8000" };
   if (health.mode === "mock") return { tone: "warn", text: "Demo data", detail: "Backend is in mock mode" };
-  // Exclude lazy/optional STT from startup warm-up count
   const activeModels = Object.entries(health.models || {})
     .filter(([key, m]) => key !== "stt" && m.state !== "disabled")
     .map(([, m]) => m);
@@ -36,8 +35,12 @@ export function serviceSummary(health) {
   return { tone: "ok", text: "Ready", detail: "All vision models loaded" };
 }
 
-export default function TopBar({ health, wakeState, onHelp, onSettings }) {
+export default function TopBar({ health, wakeState, micLevel = 0, onToggleWake, onHelp, onSettings }) {
   const summary = serviceSummary(health);
+  const isAwake = wakeState === "awake";
+  const isListening = wakeState === "listening";
+  const isError = wakeState === "error";
+
   return (
     <header className="mx-auto flex w-full max-w-[1440px] items-center gap-3 px-4 pt-4 sm:px-6 sm:pt-6">
       <a href="#main" className="sr-only-focusable rounded-xl bg-accent px-4 py-2 font-bold text-accent-ink">
@@ -47,18 +50,48 @@ export default function TopBar({ health, wakeState, onHelp, onSettings }) {
         <LogoMark />
         <div className="min-w-0">
           <h1 className="text-xl font-bold leading-none tracking-tight text-fg sm:text-[1.375rem]">SceneVoice</h1>
-          <p className="mt-1 hidden truncate text-sm text-fg-3 sm:block">Spatial vision · 3D audio · Wake word · Gestures</p>
+          <p className="mt-1 hidden truncate text-sm text-fg-3 sm:block">Activity tracking · Wake word · Natural voice · 3D audio</p>
         </div>
       </div>
 
-      {wakeState && wakeState !== "off" && wakeState !== "unsupported" && (
-        <div
-          className="hidden items-center gap-2 rounded-full border border-accent bg-accent-soft px-3 py-1.5 text-xs font-bold text-accent sm:inline-flex"
-          title="Always-on wake word listener status"
+      {wakeState !== "unsupported" && (
+        <button
+          type="button"
+          onClick={onToggleWake}
+          title="Click to toggle always-on 'Hey SceneVoice' wake word"
+          className={cx(
+            "hidden items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-bold transition-colors sm:inline-flex",
+            isAwake
+              ? "border-amber bg-amber-soft text-amber"
+              : isListening
+                ? "border-accent bg-accent-soft text-accent"
+                : isError
+                  ? "border-danger bg-danger-soft text-danger"
+                  : "border-line bg-surface text-fg-2 hover:border-line-strong"
+          )}
         >
-          <Ear aria-hidden="true" className="h-3.5 w-3.5" />
-          <span>{wakeState === "awake" ? "Listening for command…" : wakeState === "error" ? "Mic blocked" : "Say “Hey SceneVoice”"}</span>
-        </div>
+          {isError ? <MicOff aria-hidden="true" className="h-3.5 w-3.5" /> : <Ear aria-hidden="true" className="h-3.5 w-3.5" />}
+          {isListening && (
+            <span aria-hidden="true" className="flex h-3 items-center gap-[2px]">
+              {[0.5, 1, 0.7].map((mult, idx) => (
+                <span
+                  key={idx}
+                  className="w-[2.5px] rounded-full bg-accent transition-all duration-100"
+                  style={{ height: `${Math.max(25, Math.min(100, micLevel * 100 * mult + 20))}%` }}
+                />
+              ))}
+            </span>
+          )}
+          <span>
+            {isAwake
+              ? "Listening for command…"
+              : isListening
+                ? "Say “Hey SceneVoice”"
+                : isError
+                  ? "Mic blocked — click to retry"
+                  : "Enable wake word"}
+          </span>
+        </button>
       )}
 
       <div

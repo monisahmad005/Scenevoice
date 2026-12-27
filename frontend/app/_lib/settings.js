@@ -12,20 +12,23 @@ export const DEFAULT_SETTINGS = {
   reduceMotion: false,
   speak: true, // built-in voice; turn off when a screen reader is reading the live region
   rate: 1,
+  volume: 1,
   voiceURI: "",
+  speechLang: "en-GB", // en-GB | en-PK | en-IN | en-US | auto
   verbosity: "short", // short | detailed
   earcons: true,
   haptics: true,
   spatialAudio: true, // 3D HRTF directional audio sonar
   streaming: true, // progressive stage-by-stage results
-  wakeWord: false, // hands-free "Hey SceneVoice" listener
+  wakeWord: true, // always-on hands-free "Hey SceneVoice" listener
   wakePhrase: "hey scenevoice",
+  activityTracking: true, // real-time MediaPipe pose + offline pixel motion tracker
   gestures: false, // MediaPipe camera hand gestures
   touchGestures: true, // double-tap / swipe controls on viewfinder
   hudMode: "all", // all | boxes | depth | off
   showBoxes: true, // kept synced with hudMode for backwards compatibility
   showRadar: true, // 2.5D egocentric spatial radar minimap
-  liveInterval: 1.5, // seconds between live-mode checks (faster now at 416px)
+  liveInterval: 1.0, // seconds between live-mode backend polls
   adaptive: true, // learn from behaviour (on this device only)
   onboarded: false,
 };

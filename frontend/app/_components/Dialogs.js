@@ -12,12 +12,13 @@ export const SHORTCUTS = [
   { keys: ["A"], action: "Repeat the last message" },
   { keys: ["P"], action: "Pause or resume the voice" },
   { keys: ["S", "Esc"], action: "Stop the voice" },
-  { keys: ["L"], action: "Turn live tracking on or off" },
+  { keys: ["L"], action: "Turn live object tracking on or off" },
+  { keys: ["T"], action: "Turn pose & activity tracking on or off" },
   { keys: ["W"], action: "Turn 'Hey SceneVoice' wake word on or off" },
   { keys: ["G"], action: "Turn camera hand gestures on or off" },
   { keys: ["E"], action: "Play 3D spatial audio sweep" },
   { keys: ["O"], action: "Switch brief and detailed results" },
-  { keys: ["V"], action: "Give a voice command" },
+  { keys: ["V"], action: "Give a voice command (no wake word needed)" },
   { keys: ["C"], action: "Switch front and back camera" },
   { keys: ["U"], action: "Choose a photo" },
   { keys: ["H"], action: "Hear the help" },
@@ -26,21 +27,21 @@ export const SHORTCUTS = [
 
 export const VOICE_COMMANDS = [
   "Hey SceneVoice",
-  "describe",
-  "read text",
-  "find <object>",
-  "ask <question>",
+  "what's happening / what is that person doing",
+  "did someone move",
+  "tell me what's around me",
+  "read this / what does it say",
+  "find my cup / where is the door",
+  "is the path clear / hazards",
+  "how many people",
   "what's on my left / right",
-  "what's closest",
-  "hazards",
-  "audio sweep",
-  "live on / live off",
-  "gestures on / off",
-  "brief / detailed",
+  "speak louder / quieter",
   "slower / faster",
-  "repeat",
-  "stop",
-  "help",
+  "audio sweep",
+  "live on / stop live",
+  "tracking on / stop tracking",
+  "gestures on / off",
+  "repeat / stop / help",
 ];
 
 export const HAND_GESTURES = [
@@ -57,6 +58,14 @@ const THEMES = [
   { id: "midnight", label: "Midnight", icon: Moon, swatch: ["#070b14", "#141c30", "#4fe3c1"] },
   { id: "daylight", label: "Daylight", icon: Sun, swatch: ["#f3f5f9", "#ffffff", "#0a7a64"] },
   { id: "contrast", label: "High contrast", icon: Contrast, swatch: ["#000000", "#000000", "#ffe600"] },
+];
+
+const SPEECH_LANGS = [
+  { value: "en-GB", label: "English (UK / Pakistan / Commonwealth)" },
+  { value: "en-PK", label: "English (Pakistan)" },
+  { value: "en-IN", label: "English (South Asia / India)" },
+  { value: "en-US", label: "English (US)" },
+  { value: "auto", label: "Browser default" },
 ];
 
 function Group({ title, children }) {
@@ -124,13 +133,30 @@ export function SettingsDialog({ open, onClose }) {
           />
         </Group>
 
-        <Group title="Wake word & gestures">
+        <Group title="Wake word, activity & gestures">
           <Switch
             label="Hands-free wake word"
-            description="Continuously listens for 'Hey SceneVoice' (Chrome/Edge)."
+            description="Continuously listens for 'Hey SceneVoice' (fuzzy phonetic matching for accents)."
             checked={settings.wakeWord}
             onChange={(wakeWord) => updateSettings({ wakeWord })}
           />
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="speech-lang" className="font-semibold text-fg">
+              Speech recognition accent
+            </label>
+            <select
+              id="speech-lang"
+              value={settings.speechLang}
+              onChange={(e) => updateSettings({ speechLang: e.target.value })}
+              className="min-h-12 rounded-2xl border border-line bg-surface-2 px-3 font-semibold text-fg"
+            >
+              {SPEECH_LANGS.map((l) => (
+                <option key={l.value} value={l.value}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="flex flex-col gap-1.5">
             <label htmlFor="wake-phrase" className="font-semibold text-fg">
               Custom wake phrase
@@ -144,6 +170,12 @@ export function SettingsDialog({ open, onClose }) {
               className="min-h-12 rounded-2xl border border-line bg-surface-2 px-3 font-semibold text-fg"
             />
           </div>
+          <Switch
+            label="Real-time activity & pose tracking"
+            description="Tracks waving, walking, hand raises, bending, sitting, falls, and offline pixel motion."
+            checked={settings.activityTracking}
+            onChange={(activityTracking) => updateSettings({ activityTracking })}
+          />
           <Switch
             label="Camera hand gestures (MediaPipe)"
             description="Recognises coarse poses (open palm, fist, victory, thumb up, swipe)."
@@ -197,6 +229,24 @@ export function SettingsDialog({ open, onClose }) {
           </div>
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between">
+              <label htmlFor="volume" className="font-semibold text-fg">
+                Speaking volume
+              </label>
+              <span className="font-mono text-sm font-semibold text-fg-2">{Math.round((settings.volume ?? 1) * 100)}%</span>
+            </div>
+            <input
+              id="volume"
+              type="range"
+              min="0.2"
+              max="1"
+              step="0.1"
+              value={settings.volume ?? 1}
+              onChange={(event) => updateSettings({ volume: Number(event.target.value) })}
+              className="w-full"
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center justify-between">
               <label htmlFor="rate" className="font-semibold text-fg">
                 Speaking speed
               </label>
@@ -215,8 +265,9 @@ export function SettingsDialog({ open, onClose }) {
             <GhostButton
               className="self-start"
               onClick={() =>
-                speech.speak("This is how SceneVoice sounds. A cup on your left, close to you.", {
+                speech.speak("This is how SceneVoice sounds. A person on your left is waving.", {
                   rate: settings.rate,
+                  volume: settings.volume ?? 1,
                   voiceURI: settings.voiceURI,
                 })
               }
@@ -285,18 +336,18 @@ export function SettingsDialog({ open, onClose }) {
 
         <Group title="Live mode">
           <div className="flex flex-col gap-2">
-            <span className="font-semibold text-fg">Check the scene every</span>
+            <span className="font-semibold text-fg">Backend object polling interval</span>
             <Segmented
               label="Live mode interval"
               value={String(settings.liveInterval)}
               onChange={(value) => updateSettings({ liveInterval: Number(value) })}
               options={[
+                { value: "0.7", label: "0.7 s" },
                 { value: "1", label: "1 s" },
-                { value: "1.5", label: "1.5 s" },
-                { value: "3", label: "3 s" },
+                { value: "2", label: "2 s" },
               ]}
             />
-            <p className="text-sm text-fg-3">Tracker confirms objects across frames and alerts immediately for approaching hazards.</p>
+            <p className="text-sm text-fg-3">Browser pose & pixel motion tracking run continuously at ~8 FPS independently of backend polling.</p>
           </div>
         </Group>
       </div>
@@ -310,7 +361,7 @@ export function HelpDialog({ open, onClose, onSpeakHelp }) {
       open={open}
       onClose={onClose}
       title="Help"
-      description="Everything works with wake word, voice, hand gestures, touch, keyboard or a screen reader."
+      description="Works naturally with wake word, everyday speech, activity tracking, gestures, touch, keyboard, or a screen reader."
       icon={CircleHelp}
       wide
       footer={
@@ -343,9 +394,9 @@ export function HelpDialog({ open, onClose, onSpeakHelp }) {
         <div className="flex flex-col gap-5">
           <section aria-labelledby="voice-title">
             <h3 id="voice-title" className="mb-3 flex items-center gap-2 font-bold text-fg">
-              <Mic aria-hidden="true" className="h-5 w-5 text-accent" /> Wake word &amp; voice commands
+              <Mic aria-hidden="true" className="h-5 w-5 text-accent" /> Natural voice commands
             </h3>
-            <p className="mb-2 text-sm text-fg-2">Turn on Wake word (W) and say “Hey SceneVoice, …”, or press V:</p>
+            <p className="mb-2 text-sm text-fg-2">Say “Hey SceneVoice …” anytime (or press V), including natural questions:</p>
             <ul className="flex flex-wrap gap-1.5">
               {VOICE_COMMANDS.map((command) => (
                 <li key={command} className="rounded-full bg-surface-2 px-2.5 py-1 text-xs font-semibold text-fg">
@@ -366,7 +417,6 @@ export function HelpDialog({ open, onClose, onSpeakHelp }) {
                 </div>
               ))}
             </dl>
-            <p className="mt-2 text-xs text-fg-3">Touch: double-tap = describe, long-press = voice, swipe right = text, left = repeat, up = live, down = stop.</p>
           </section>
           <section aria-labelledby="tips-title">
             <h3 id="tips-title" className="mb-2 flex items-center gap-2 font-bold text-fg">
@@ -385,16 +435,16 @@ export function HelpDialog({ open, onClose, onSpeakHelp }) {
 export function WelcomeDialog({ open, onStart, onClose }) {
   const settings = useSettings();
   const steps = [
-    { icon: Camera, title: "Point", text: "Aim your camera at what you want to know about." },
-    { icon: Mic, title: "Speak or wave", text: "Press Space, say “Hey SceneVoice, describe”, or show a closed fist." },
-    { icon: Ear, title: "Listen in 3D", text: "Hear objects immediately with stereo depth cues, text, and a grounded summary." },
+    { icon: Camera, title: "Point & Track", text: "Tracks people, movement, waving, sitting, and hazards in real time." },
+    { icon: Mic, title: "Speak naturally", text: "Say “Hey SceneVoice” anytime — even natural questions like “what is that person doing?”" },
+    { icon: Ear, title: "Listen in 3D", text: "Hear immediate stereo depth alerts, text, and grounded scene answers." },
   ];
   return (
     <Modal
       open={open}
       onClose={onClose}
       title="Welcome to SceneVoice"
-      description="Real-time multimodal vision, 3D spatial audio, wake word, and gesture control."
+      description="Real-time activity tracking, hands-free wake word, natural voice understanding, and 3D audio."
       icon={ScanEye}
       footer={
         <>
