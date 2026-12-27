@@ -23,13 +23,18 @@ Point a camera (or choose a photo) and SceneVoice **detects & tracks objects** (
 - **Grounded VLM prompting & Visual Q&A:** injects verified YOLO objects and OCR text into SmolVLM prompts to curb hallucinations and answer follow-up questions (*"Is there a door?"*).
 - **OCR line cleanup:** strips punctuation noise and deduplicates substring fragments.
 
-### 3. Hands-free Wake Word & Voice Commands
-- **Always-on wake word (`W` key or Settings):** `"Hey SceneVoice"` (with phonetic variants and customizable phrase), supporting both **one-breath commands** (*"Hey SceneVoice, read text"*) and a **6.5 s follow-up window** with chime + haptic confirmation.
-- **Software echo suppression:** ignores self-spoken TTS while still allowing explicit `"stop"` / `"quiet"` barge-in.
-- **Rich intents:** `describe`, `read text`, `find <object>`, `ask <question>`, `what's on my left / right`, `what's closest`, `hazards`, `audio sweep`, `live on / live off`, `gestures on / off`, `show depth / boxes`, `slower / faster`, `brief / detailed`, `repeat`, `pause`, `resume`, `stop`, `help`.
+### 3. Real-Time Activity, Pose & Motion Tracking (`T` key, ON by default)
+- **Full-body human pose & action recognition:** MediaPipe `PoseLandmarker` (33 landmarks, ~8 FPS in-browser) detects **waving**, **right/left hand raised**, **both hands up**, **reaching out**, **walking left/right**, **approaching**, **moving away**, **bending down**, **sitting**, and **possible falls / lying down**, rendered live with a skeleton overlay and timestamped **Activity** tab.
+- **Zero-download offline motion fallback:** lightweight `64×36` frame-differencing tracker (`motionTracker.js`) runs offline immediately and reports motion zone & horizontal flow direction even before the pose model loads.
+- **Continuous backend `SceneTracker`:** centroid-fallback matching tracks fast-moving people across live polls and emits `approaching`, `zone_change` (*"moved from your left to straight ahead"*), `activity` (*"lying down / bent down"*), and `departed` events.
+
+### 4. Hands-free Wake Word & Natural-Language Voice Commands
+- **Always-on wake word (`W` key, ON by default):** phonetic + Levenshtein fuzzy matching recognizes `"Hey SceneVoice"` (and South Asian/British/US STT variants like `"seen voice"`, `"seems voice"`, `"sing boys"`, `"hey assistant"`, plus custom phrases) with an **8 s follow-up window**, **live RMS mic meter**, **interim/last-heard transcript bar**, Chrome `speechSynthesis` deadlock watchdog, and zero dual-mic conflicts when pressing `V`.
+- **Natural-language blind-user understanding:** repairs STT homophones (`discribe`, `stop life`, `fine cup`), evaluates all n-best alternatives (`maxAlternatives = 5`), supports everyday phrasing (*"what is that person doing?"*, *"did someone move?"*, *"tell me what's around me"*, *"is the path clear?"*, *"where is my phone?"*, *"speak louder / quieter"*, *"how many people?"*), and routes open-ended questions directly to grounded SmolVLM Visual Q&A.
+- **Speech accent selector:** Settings includes `en-GB` (default), `en-PK`, `en-IN`, `en-US`, and browser default.
 - **Optional offline STT backend:** `POST /transcribe` supports `faster-whisper` (`tiny.en` INT8) when installed.
 
-### 4. Gesture Input & Computer Graphics Upgrades
+### 5. Gesture Input & Computer Graphics Upgrades
 - **MediaPipe webcam hand gestures (`G` key):** 21-point hand skeleton + hold-to-confirm radial ring rendered live on canvas with coarse eyes-free poses:
   - Open palm (hold) → Stop voice
   - Closed fist (hold) → Describe scene
@@ -40,7 +45,7 @@ Point a camera (or choose a photo) and SceneVoice **detects & tracks objects** (
   - Palm swipe right / left → 3D audio sweep / Detail level
 - **Eyes-free touch gestures:** double-tap preview = describe, long-press = voice, swipe right = read text, left = repeat, up = live, down = stop.
 - **3D Binaural HRTF Spatial Audio (`E` key):** Web Audio `PannerNode` places detected objects in stereo 3D space; **Find Object Mode** guides you with a directional beacon ping.
-- **CG HUD Canvas & 2.5D Egocentric Radar:** toggleable **All / Boxes / Depth / Off** overlay with bilinear depth heatmap, tracked distance tags, approach indicators, and polar radar minimap.
+- **CG HUD Canvas & 2.5D Egocentric Radar:** toggleable **All / Boxes / Depth / Off** overlay with bilinear depth heatmap, tracked distance/activity tags, 33-point pose skeleton, motion vector arrows, and polar radar minimap.
 
 ## Run it
 

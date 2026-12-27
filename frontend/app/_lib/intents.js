@@ -1,92 +1,210 @@
-// Deterministic wake-word matcher & voice intent parser.
-// Pure JS (no browser globals) so it can be unit-tested with `node --test`.
+// Fuzzy phonetic wake-word matcher & natural-language voice intent engine.
+// Pure JS (zero browser globals) so every rule is unit-tested with `node --test`.
 
-// Phonetic aliases Web Speech often produces for "SceneVoice".
+// ---- Text normalization & phonetic helpers ------------------------------------------
+
 const DEFAULT_WAKE_ALIASES = [
   "hey scenevoice",
   "hey scene voice",
   "hey seen voice",
+  "hey seems voice",
   "hey sin voice",
+  "hey sing voice",
+  "hey sing boys",
+  "hey seen boys",
+  "hey scene boys",
   "hey seam voice",
   "hey see voice",
+  "hey c voice",
+  "hey sim voice",
+  "hey say voice",
+  "his scene voice",
   "hi scenevoice",
   "hi scene voice",
+  "hello scenevoice",
+  "hello scene voice",
+  "hay scene voice",
   "ok scenevoice",
   "okay scenevoice",
   "ok scene voice",
   "okay scene voice",
+  "ok seen voice",
+  "okay seen voice",
+  "hey assistant",
   "scenevoice",
   "scene voice",
   "seen voice",
+  "sin voice",
+  "scene boys",
+  "seen boys",
+  "seems voice",
+  "sing voice",
+  "say voice",
 ];
+
+const GREETINGS = new Set(["hey", "hi", "hay", "hello", "ok", "okay", "yo", "his", "a", "he"]);
+
+function normalize(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[“”"'.,!?;:()[\]{}]/g, " ")
+    .replace(/\bwhat's\b|\bwhats\b/g, "what is")
+    .replace(/\bwho's\b|\bwhos\b/g, "who is")
+    .replace(/\bwhere's\b|\bwheres\b/g, "where is")
+    .replace(/\bthat's\b|\bthats\b/g, "that is")
+    .replace(/\bthere's\b|\btheres\b/g, "there is")
+    .replace(/\bit's\b/g, "it is")
+    .replace(/\bi'm\b/g, "i am")
+    .replace(/\bcan't\b/g, "cannot")
+    .replace(/\bdon't\b/g, "do not")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Common Web Speech homophone & accent transcription fixes before intent parsing.
+function repairStt(text) {
+  return normalize(text)
+    .replace(/\bdiscribe\b|\bdescrib\b|\bdcribe\b/g, "describe")
+    .replace(/\brepeet\b|\brepeat it\b/g, "repeat")
+    .replace(/\bpaws\b|\bpose speech\b/g, "pause")
+    .replace(/\bretume\b|\bresum\b/g, "resume")
+    .replace(/\bstop life\b|\blife off\b/g, "live off")
+    .replace(/\blife on\b|\blife mode\b/g, "live on")
+    .replace(/\bseen voice\b|\bsin voice\b|\bscene boys\b|\bseen boys\b|\bseems voice\b|\bsing voice\b|\bc voice\b|\bsay voice\b/g, "scenevoice")
+    .replace(/\bscene voice\b/g, "scenevoice")
+    .replace(/\bhazers?\b|\bhazart\b/g, "hazards")
+    .replace(/\breed\b|\bred (?:the |this |that )?(?:text|sign|label|box|paper|medicine)\b/g, (m) => m.replace(/^(reed|red)/, "read"))
+    .replace(/\bfine (?:my |the |a )?(cup|bottle|phone|door|chair|person|bag|book|exit|keys?|glasses|laptop)\b/g, "find $1")
+    .replace(/\bsweet\b(?=\s|$)/g, "sweep")
+    .replace(/\bloud er\b/g, "louder");
+}
+
+function phoneticKey(str) {
+  return normalize(str)
+    .replace(/\s+/g, "")
+    .replace(/ph/g, "f")
+    .replace(/c(?=[eiy])/g, "s")
+    .replace(/[scz]/g, "s")
+    .replace(/[vw]/g, "v")
+    .replace(/[bp]/g, "b")
+    .replace(/[dt]/g, "t")
+    .replace(/[gkq]/g, "k")
+    .replace(/ey|ee|ea|ie|ei|i|y/g, "i")
+    .replace(/oo|ou|u/g, "u")
+    .replace(/ng/g, "n")
+    .replace(/(.)\1+/g, "$1");
+}
+
+function levenshtein(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (!m) return n;
+  if (!n) return m;
+  const dp = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i += 1) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j += 1) {
+      const temp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+function similarity(a, b) {
+  if (!a || !b) return 0;
+  const d = levenshtein(a, b);
+  return 1 - d / Math.max(a.length, b.length);
+}
 
 function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function normalize(text) {
-  return String(text || "")
-    .toLowerCase()
-    .replace(/[“”"'.,!?]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function buildWakeCandidates(customPhrase) {
+function buildWakeTargets(customPhrase) {
   const base = normalize(customPhrase);
   const set = new Set(DEFAULT_WAKE_ALIASES);
   if (base) {
     set.add(base);
-    if (base.startsWith("hey ")) {
-      const bare = base.slice(4).trim();
-      if (bare.length >= 4) {
-        set.add(bare);
-        set.add(`ok ${bare}`);
-        set.add(`okay ${bare}`);
-        set.add(`hi ${bare}`);
-      }
-    } else {
-      set.add(`hey ${base}`);
-      set.add(`ok ${base}`);
-      set.add(`okay ${base}`);
+    const bare = base.replace(/^(hey|hi|ok|okay|hello)\s+/, "").trim();
+    if (bare.length >= 4) {
+      set.add(bare);
+      set.add(`hey ${bare}`);
+      set.add(`ok ${bare}`);
+      set.add(`okay ${bare}`);
+      set.add(`hi ${bare}`);
     }
   }
-  // Match longest aliases first so "hey scene voice" is stripped before "scene voice".
   return [...set].sort((a, b) => b.length - a.length);
 }
 
 /**
- * Checks if a transcript begins with or contains the wake word.
- * Supports one-breath commands: "Hey SceneVoice read the text" -> { woke: true, command: "read the text" }
+ * Checks if a transcript contains the wake word using exact aliases AND
+ * phonetic + Levenshtein fuzzy matching for South Asian/British/US accents and STT typos.
  */
 export function matchWakeWord(transcript, customPhrase = "hey scenevoice") {
   const norm = normalize(transcript);
-  if (!norm) return { woke: false, command: "", phrase: "" };
-  const candidates = buildWakeCandidates(customPhrase);
+  if (!norm) return { woke: false, command: "", phrase: "", score: 0 };
+
+  const candidates = buildWakeTargets(customPhrase);
+  // 1. Exact alias substring match (fastest, highest precision)
   for (const phrase of candidates) {
     const pattern = new RegExp(`(?:^|\\s)${escapeRegex(phrase)}(?:\\s+(.*))?$`, "i");
     const match = pattern.exec(norm);
     if (match) {
-      return { woke: true, command: (match[1] || "").trim(), phrase };
+      return { woke: true, command: (match[1] || "").trim(), phrase, score: 1 };
     }
   }
-  return { woke: false, command: "", phrase: "" };
+
+  // 2. Fuzzy phonetic sliding-window match against the core wake word(s)
+  const coreRaw = normalize(customPhrase).replace(/^(hey|hi|ok|okay|hello)\s+/, "").trim() || "scenevoice";
+  const corePhonetic = phoneticKey(coreRaw);
+  const coreTargets = coreRaw === "scenevoice" ? [corePhonetic, phoneticKey("scene voice"), phoneticKey("assistant")] : [corePhonetic];
+  const tokens = norm.split(" ");
+
+  for (let i = 0; i < Math.min(tokens.length, 4); i += 1) {
+    const startIdx = GREETINGS.has(tokens[i]) && i + 1 < tokens.length ? i + 1 : i;
+    for (const span of [1, 2]) {
+      if (startIdx + span > tokens.length) continue;
+      const chunk = tokens.slice(startIdx, startIdx + span).join("");
+      const hasGreeting = startIdx > i;
+      if (chunk.length < (hasGreeting ? 4 : 5)) continue;
+      const chunkPhon = phoneticKey(chunk);
+      for (const target of coreTargets) {
+        const score = similarity(chunkPhon, target);
+        // Require stronger match if there was no greeting word like "hey" / "ok"
+        const threshold = hasGreeting ? 0.68 : 0.78;
+        if (score >= threshold) {
+          const rest = tokens.slice(startIdx + span).join(" ").trim();
+          const matched = tokens.slice(i, startIdx + span).join(" ");
+          return { woke: true, command: rest, phrase: matched, score: Number(score.toFixed(2)) };
+        }
+      }
+    }
+  }
+
+  return { woke: false, command: "", phrase: "", score: 0 };
 }
 
-/** Returns true if a heard phrase closely overlaps what TTS just spoke (echo guard). */
+/** Returns true if a heard phrase closely overlaps what TTS is actively saying. */
 export function isEchoOfSpeech(transcript, spokenText) {
   const heard = normalize(transcript);
   const spoken = normalize(spokenText);
-  if (!heard || !spoken || heard.length < 4) return false;
+  if (!heard || !spoken || heard.length < 5) return false;
   if (spoken.includes(heard)) return true;
   const heardWords = heard.split(" ").filter((w) => w.length > 2);
-  if (heardWords.length < 2) return false;
+  if (heardWords.length < 3) return false;
   const spokenSet = new Set(spoken.split(" "));
   const overlap = heardWords.filter((w) => spokenSet.has(w)).length;
-  return overlap / heardWords.length >= 0.72;
+  return overlap / heardWords.length >= 0.75;
 }
 
-const FIND_STOPWORDS = new Set(["a", "an", "the", "my", "me", "please", "some", "nearest", "closest"]);
+// ---- Intent parsing -----------------------------------------------------------------
+
+const FIND_STOPWORDS = new Set(["a", "an", "the", "my", "me", "please", "some", "nearest", "closest", "is", "there", "can", "you", "help", "to", "for"]);
 
 function cleanTarget(raw) {
   const words = normalize(raw)
@@ -95,74 +213,157 @@ function cleanTarget(raw) {
   return words.slice(0, 2).join(" ");
 }
 
+const BAG_OF_WORDS = [
+  { action: "describe", words: ["describe", "scene", "surroundings", "around", "looking", "ahead", "front", "view", "room", "explain", "see", "camera", "scan", "picture", "snapshot"] },
+  { action: "activity", words: ["doing", "activity", "movement", "moving", "moved", "happening", "action", "walking", "waving", "sitting", "fallen", "fell", "gesture", "behavior"] },
+  { action: "read_text", words: ["read", "text", "written", "label", "sign", "paper", "box", "bottle", "words", "letters", "spell", "says", "medicine"] },
+  { action: "repeat", words: ["repeat", "again", "pardon", "replay", "what", "said"] },
+  { action: "stop", words: ["stop", "quiet", "silence", "shut", "mute", "hush"] },
+  { action: "sweep", words: ["sweep", "sonar", "ping", "stereo", "sound", "audio", "map"] },
+  { action: "help", words: ["help", "commands", "guide", "instructions", "options", "manual"] },
+];
+
 /**
- * Parse a spoken command into a structured action object:
- *   { action, value? }
- * Ordering matters: specific phrases ("stop live", "live off", "turn off gestures")
- * must be checked before generic tokens ("stop", "live").
+ * Multi-stage Natural Language Intent Parser for blind users.
+ *   1. Repair STT homophones & contractions
+ *   2. Match explicit / conversational rules (with safe precedence!)
+ *   3. Bag-of-words synonym fallback scorer
+ *   4. Route natural multi-word visual questions straight to VLM Visual Q&A (`ask`)
  */
 export function parseIntent(transcript) {
-  const t = normalize(transcript);
-  if (!t) return { action: "unknown", raw: "" };
+  const raw = normalize(transcript);
+  // Strip stray leading wake word if user repeated it inside the command window
+  const stripped = raw.replace(/^(?:hey|hi|ok|okay|hello)?\s*(?:scenevoice|scene voice|seen voice|sin voice)\s*/, "").trim();
+  const t = repairStt(stripped || raw);
+  if (!t) return { action: "unknown", raw: "", confidence: 0 };
 
-  // Mode toggles with explicit on/off precedence (fixes "stop live" matching "stop"!)
-  if (/\b(stop live|live off|turn off live|disable live|end live|exit live)\b/.test(t)) return { action: "live_off" };
-  if (/\b(live on|start live|turn on live|enable live|live mode)\b/.test(t)) return { action: "live_on" };
+  // 1. Mode toggles with strict on/off precedence (fixes "stop live" matching "stop"!)
+  if (/\b(stop live|live off|turn off live|disable live|end live|exit live|close live)\b/.test(t)) return { action: "live_off", confidence: 1 };
+  if (/\b(live on|start live|turn on live|enable live|live mode|continuous mode)\b/.test(t)) return { action: "live_on", confidence: 1 };
 
-  if (/\b(stop finding|cancel find|clear find|stop search)\b/.test(t)) return { action: "find_cancel" };
-  if (/\b(gestures? off|stop gestures?|disable gestures?|turn off gestures?)\b/.test(t)) return { action: "gestures_off" };
-  if (/\b(gestures? on|start gestures?|enable gestures?|turn on gestures?)\b/.test(t)) return { action: "gestures_on" };
-  if (/\b(radar off|hide radar|disable radar)\b/.test(t)) return { action: "radar_off" };
-  if (/\b(radar on|show radar|enable radar)\b/.test(t)) return { action: "radar_on" };
-  if (/\b(depth on|show depth|heatmap on|depth mode)\b/.test(t)) return { action: "hud_mode", value: "depth" };
-  if (/\b(depth off|boxes only|show boxes)\b/.test(t)) return { action: "hud_mode", value: "boxes" };
-  if (/\b(spatial audio off|sonar off|mute sonar)\b/.test(t)) return { action: "spatial_off" };
-  if (/\b(spatial audio on|sonar on|enable sonar)\b/.test(t)) return { action: "spatial_on" };
+  if (/\b(stop tracking|tracking off|activity off|disable tracking|turn off tracking|stop watching)\b/.test(t)) return { action: "tracking_off", confidence: 1 };
+  if (/\b(start tracking|track activity|track movement|tracking on|activity on|enable tracking|turn on tracking|watch for motion|watch movement|track person|track people)\b/.test(t)) return { action: "tracking_on", confidence: 1 };
 
-  // Audio sweep / sonar scan
-  if (/\b(sweep|sonar|scan audio|sound map|audio map|ping)\b/.test(t)) return { action: "sweep" };
+  if (/\b(stop finding|cancel find|clear find|stop search|stop looking for)\b/.test(t)) return { action: "find_cancel", confidence: 1 };
+  if (/\b(gestures? off|stop gestures?|disable gestures?|turn off gestures?|hand off)\b/.test(t)) return { action: "gestures_off", confidence: 1 };
+  if (/\b(gestures? on|start gestures?|enable gestures?|turn on gestures?|hand gestures?)\b/.test(t)) return { action: "gestures_on", confidence: 1 };
+  if (/\b(radar off|hide radar|disable radar|turn off radar)\b/.test(t)) return { action: "radar_off", confidence: 1 };
+  if (/\b(radar on|show radar|enable radar|turn on radar)\b/.test(t)) return { action: "radar_on", confidence: 1 };
+  if (/\b(depth on|show depth|heatmap on|depth mode|depth map)\b/.test(t)) return { action: "hud_mode", value: "depth", confidence: 1 };
+  if (/\b(depth off|boxes only|show boxes)\b/.test(t)) return { action: "hud_mode", value: "boxes", confidence: 1 };
+  if (/\b(spatial audio off|sonar off|mute sonar|disable sonar|3d audio off)\b/.test(t)) return { action: "spatial_off", confidence: 1 };
+  if (/\b(spatial audio on|sonar on|enable sonar|3d audio on)\b/.test(t)) return { action: "spatial_on", confidence: 1 };
+
+  // Audio sweep
+  if (/\b(sweep|sonar|scan audio|sound map|audio map|stereo scan|ping)\b/.test(t)) return { action: "sweep", confidence: 0.95 };
 
   // Speech transport
-  if (/\b(resume|continue|unpause)\b/.test(t)) return { action: "resume" };
-  if (/\b(pause|hold on|wait)\b/.test(t)) return { action: "pause" };
-  if (/\b(stop|quiet|silence|mute|shut up|cancel)\b/.test(t)) return { action: "stop" };
-  if (/\b(repeat|say again|again|pardon)\b/.test(t)) return { action: "repeat" };
+  if (/\b(resume|continue|unpause|keep going|go on)\b/.test(t)) return { action: "resume", confidence: 0.95 };
+  if (/\b(pause|hold on|wait a second|wait a moment)\b/.test(t)) return { action: "pause", confidence: 0.95 };
+  if (/\b(stop talking|stop speaking|be quiet|quiet please|stop|quiet|silence|mute|shut up|cancel)\b/.test(t)) return { action: "stop", confidence: 0.95 };
+  if (/\b(repeat|say that again|say again|again please|again|pardon|come again|what did you say)\b/.test(t)) return { action: "repeat", confidence: 0.95 };
 
-  // Speaking speed
-  if (/\b(slower|slow down|speak slower)\b/.test(t)) return { action: "slower" };
-  if (/\b(faster|speed up|speak faster)\b/.test(t)) return { action: "faster" };
+  // Volume & speed
+  if (/\b(louder|speak up|talk louder|volume up|increase volume|too quiet)\b/.test(t)) return { action: "volume", value: 0.2, confidence: 0.95 };
+  if (/\b(quieter|softer|volume down|decrease volume|too loud|lower volume)\b/.test(t)) return { action: "volume", value: -0.2, confidence: 0.95 };
+  if (/\b(slower|slow down|speak slower|talk slower|too fast)\b/.test(t)) return { action: "slower", confidence: 0.95 };
+  if (/\b(faster|speed up|speak faster|talk faster|too slow)\b/.test(t)) return { action: "faster", confidence: 0.95 };
 
-  // Camera switch
-  if (/\b(switch camera|flip camera|front camera|back camera|other camera)\b/.test(t)) return { action: "switch_camera" };
+  // Camera & source
+  if (/\b(switch camera|flip camera|front camera|back camera|rear camera|other camera|selfie camera|change camera)\b/.test(t)) return { action: "switch_camera", confidence: 0.95 };
+  if (/\b(turn on camera|open camera|use camera|go back to live|back to live)\b/.test(t)) return { action: "source_camera", confidence: 0.9 };
+  if (/\b(upload photo|choose photo|open photo|pick photo|select image)\b/.test(t)) return { action: "source_upload", confidence: 0.9 };
 
-  // Find object mode: "find my cup", "locate door", "look for a bottle"
-  const findMatch = /\b(?:find|locate|look for|search for)\s+(.+)/.exec(t);
+  // Activity / movement queries (answered instantly from real-time pose + motion + SceneTracker!)
+  if (
+    /\b(what is (?:that |the )?(?:person|guy|man|woman|someone|he|she|they) doing|what are they doing|what is happening|what just happened|any movement|is anyone moving|did someone move|who moved|is someone (?:walking|waving|coming|approaching|sitting|standing|bending|falling)|did anyone (?:move|fall|walk)|check activity|check movement|check motion|activity status|tell me what moved)\b/.test(t)
+  ) {
+    return { action: "activity", confidence: 0.95 };
+  }
+
+  // Find object mode
+  const findMatch = /\b(?:find|locate|look for|search for|help me find|spot)\s+(.+)/.exec(t);
   if (findMatch) {
     const target = cleanTarget(findMatch[1]);
-    if (target) return { action: "find", value: target };
+    if (target) return { action: "find", value: target, confidence: 0.95 };
+  }
+  const whereIsMatch = /\bwhere is (?:the |my |a |an )?([a-z]+(?:\s+[a-z]+)?)\b/.exec(t);
+  if (whereIsMatch) {
+    const target = cleanTarget(whereIsMatch[1]);
+    if (target && !["this", "that", "it", "everyone"].includes(target)) {
+      return { action: "find", value: target, confidence: 0.9 };
+    }
   }
 
-  // Spatial queries (answered locally from current detections in <5 ms!)
-  if (/\b(on (?:my |the )?left|to the left|left side)\b/.test(t)) return { action: "spatial", value: "left" };
-  if (/\b(on (?:my |the )?right|to the right|right side)\b/.test(t)) return { action: "spatial", value: "right" };
-  if (/\b(closest|nearest|how close|distance)\b/.test(t)) return { action: "spatial", value: "closest" };
-  if (/\b(hazard|hazards|danger|safe|clear ahead|obstacles?)\b/.test(t)) return { action: "spatial", value: "hazards" };
+  // Instant spatial queries
+  if (/\b(on (?:my |the )?left|to the left|left side|anything left)\b/.test(t)) return { action: "spatial", value: "left", confidence: 0.95 };
+  if (/\b(on (?:my |the )?right|to the right|right side|anything right)\b/.test(t)) return { action: "spatial", value: "right", confidence: 0.95 };
+  if (/\b(closest|nearest|how close|distance|closest thing|nearest object)\b/.test(t)) return { action: "spatial", value: "closest", confidence: 0.95 };
+  if (/\b(hazards?|danger|dangerous|is it safe|safe to walk|path clear|clear ahead|obstacles?|blocked|anything blocking)\b/.test(t)) return { action: "spatial", value: "hazards", confidence: 0.95 };
+  if (/\b(how many people|any people|anyone around|anyone here|is someone there|is anyone there|who is here)\b/.test(t)) return { action: "spatial", value: "people", confidence: 0.92 };
 
-  // Explicit Visual Q&A ("ask is the door open", "what color is the cup", "how many people")
+  // Verbosity
+  if (/\b(more detail|detailed|full detail|verbose|longer description|everything)\b/.test(t)) return { action: "verbosity", value: "detailed", confidence: 0.92 };
+  if (/\b(brief|short|less detail|summary only|concise|keep it short)\b/.test(t)) return { action: "verbosity", value: "short", confidence: 0.92 };
+
+  // OCR / Text
+  if (/\b(read|what does (?:it|this|that|the sign|the label) say|what is written|any text|check text|read (?:this|that|the )?(?:text|label|sign|paper|box|bottle|note|screen|document))\b/.test(t)) {
+    return { action: "read_text", confidence: 0.92 };
+  }
+
+  // Help
+  if (/\b(help|commands|what can i say|how do i use|tutorial|instructions)\b/.test(t)) return { action: "help", confidence: 0.95 };
+
+  // Core describe / scan
+  if (
+    /\b(describe|what do you see|what is in front|what is ahead|what is around|what am i looking at|tell me what you see|tell me about this|tell me what is here|explain this|explain the scene|look around|check ahead|what is here|scan|capture|take a picture|look)\b/.test(t)
+  ) {
+    return { action: "describe", confidence: 0.92 };
+  }
+
+  // Explicit Visual Q&A ("ask ...")
   const askMatch = /\bask\s+(.+)/.exec(t);
-  if (askMatch && askMatch[1].trim().length >= 3) return { action: "ask", value: askMatch[1].trim() };
-  if (/^(is there|are there|can you see|how many|what color|what colour|what kind of|what type of|where is|which way)\b/.test(t)) {
-    return { action: "ask", value: t };
+  if (askMatch && askMatch[1].trim().length >= 3) return { action: "ask", value: askMatch[1].trim(), confidence: 0.95 };
+  if (/^(?:is there|are there|can you see|how many|what color|what colour|what kind|what type|what is (?:this|that|he|she)|does (?:this|that|it)|is (?:this|that|it|he|she)|do you see|tell me if)\b/.test(t)) {
+    return { action: "ask", value: t, confidence: 0.9 };
   }
 
-  // Core actions
-  if (/\b(read|what does it say|text|label|sign)\b/.test(t)) return { action: "read_text" };
-  if (/\b(describe|what do you see|what is in front|whats in front|what is ahead|scan|look)\b/.test(t)) {
-    return { action: "describe" };
+  // 3. Bag-of-words fuzzy intent fallback for garbled/partial STT
+  const words = t.split(" ").filter((w) => w.length >= 3);
+  if (words.length > 0 && words.length <= 5) {
+    let best = null;
+    for (const group of BAG_OF_WORDS) {
+      let score = 0;
+      for (const w of words) {
+        if (group.words.includes(w)) score += 1.0;
+        else if (group.words.some((kw) => kw.length >= 4 && similarity(w, kw) >= 0.78)) score += 0.75;
+      }
+      if (score >= 0.75 && (!best || score > best.score)) {
+        best = { action: group.action, score };
+      }
+    }
+    if (best) return { action: best.action, confidence: Math.min(0.85, 0.55 + best.score * 0.15) };
   }
-  if (/\b(detail|detailed|more detail|verbose)\b/.test(t)) return { action: "verbosity", value: "detailed" };
-  if (/\b(brief|short|less detail|summary only)\b/.test(t)) return { action: "verbosity", value: "short" };
-  if (/\b(help|commands|what can i say)\b/.test(t)) return { action: "help" };
 
-  return { action: "unknown", raw: t };
+  // 4. Smart Visual Q&A fallback: any natural multi-word utterance (3+ words) is sent to
+  // grounded VLM Q&A instead of failing with "I did not understand".
+  if (words.length >= 3) {
+    return { action: "ask", value: t, confidence: 0.6 };
+  }
+
+  return { action: "unknown", raw: t, confidence: 0 };
+}
+
+/** Evaluate all Web Speech n-best alternatives and pick the highest-confidence intent. */
+export function pickBestIntent(alternatives) {
+  const list = (Array.isArray(alternatives) ? alternatives : [alternatives]).filter(Boolean);
+  if (!list.length) return { action: "unknown", raw: "", confidence: 0, transcript: "" };
+  let best = null;
+  for (const text of list) {
+    const intent = parseIntent(text);
+    if (!best || (intent.confidence || 0) > (best.confidence || 0) || (best.action === "unknown" && intent.action !== "unknown")) {
+      best = { ...intent, transcript: text };
+    }
+  }
+  return best;
 }

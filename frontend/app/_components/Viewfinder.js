@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Camera, CameraOff, Hand, ImagePlus, Images, Layers, Loader2, RefreshCw, SwitchCamera, Upload, Video } from "lucide-react";
+import { Activity, Camera, CameraOff, Hand, ImagePlus, Images, Layers, Loader2, RefreshCw, SwitchCamera, Upload, Video } from "lucide-react";
 import CgHudCanvas from "./CgHudCanvas";
 import { GhostButton, IconButton, PrimaryButton, Segmented, cx } from "./ui";
 
@@ -56,6 +56,9 @@ export default function Viewfinder({
   findTarget,
   gestureState,
   gestureStatus,
+  poseState,
+  motionState,
+  activityStatus,
   touchHandlers,
   busy,
   live,
@@ -78,6 +81,18 @@ export default function Viewfinder({
     if (still?.name) return { text: still.name, tone: "bg-black/70 text-white" };
     return null;
   })();
+
+  const activityChipText = poseState?.label
+    ? `Activity: ${poseState.label}`
+    : motionState?.active
+      ? motionState.direction
+        ? `Motion: ${motionState.direction}`
+        : `Motion (${motionState.zone})`
+      : activityStatus === "loading"
+        ? "Loading pose…"
+        : activityStatus === "ready"
+          ? "Activity ready"
+          : "";
 
   return (
     <section aria-labelledby="viewfinder-title" className="card flex flex-col gap-3 p-3 sm:p-4">
@@ -136,6 +151,8 @@ export default function Viewfinder({
           highlight={highlight}
           findTarget={findTarget}
           gestureState={gestureState}
+          poseState={poseState}
+          motionState={motionState}
         />
         <Corners />
 
@@ -145,28 +162,45 @@ export default function Viewfinder({
           </div>
         )}
 
-        <div className="pointer-events-none absolute left-4 right-4 top-4 flex items-center justify-between gap-2">
+        <div className="pointer-events-none absolute left-4 right-4 top-4 flex flex-wrap items-center justify-between gap-2">
           {chip && (
-            <span className={cx("inline-flex max-w-[65%] items-center gap-2 truncate rounded-full px-3 py-1 text-sm font-bold", chip.tone)}>
+            <span className={cx("inline-flex max-w-[60%] items-center gap-2 truncate rounded-full px-3 py-1 text-sm font-bold", chip.tone)}>
               {chip.dot && <span aria-hidden="true" className="h-2 w-2 rounded-full bg-current motion-safe:animate-pulse" />}
               {chip.text}
             </span>
           )}
-          {gestureStatus && gestureStatus !== "off" && (
-            <span
-              className={cx(
-                "ml-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold",
-                gestureStatus === "ready"
-                  ? "bg-ok/90 text-[#04210f]"
-                  : gestureStatus === "loading"
-                    ? "bg-black/75 text-white"
-                    : "bg-danger text-danger-ink"
-              )}
-            >
-              <Hand aria-hidden="true" className="h-3.5 w-3.5" />
-              {gestureStatus === "ready" ? "Gestures on" : gestureStatus === "loading" ? "Loading gestures…" : "Gesture error"}
-            </span>
-          )}
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            {showVideo && activityChipText && (
+              <span
+                className={cx(
+                  "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold",
+                  poseState?.action === "fallen" || poseState?.action === "approaching"
+                    ? "bg-danger text-danger-ink"
+                    : poseState?.label || motionState?.active
+                      ? "bg-iris text-[#0b1324]"
+                      : "bg-black/75 text-white"
+                )}
+              >
+                <Activity aria-hidden="true" className="h-3.5 w-3.5" />
+                {activityChipText}
+              </span>
+            )}
+            {gestureStatus && gestureStatus !== "off" && (
+              <span
+                className={cx(
+                  "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold",
+                  gestureStatus === "ready"
+                    ? "bg-ok/90 text-[#04210f]"
+                    : gestureStatus === "loading"
+                      ? "bg-black/75 text-white"
+                      : "bg-danger text-danger-ink"
+                )}
+              >
+                <Hand aria-hidden="true" className="h-3.5 w-3.5" />
+                {gestureStatus === "ready" ? "Gestures on" : gestureStatus === "loading" ? "Loading gestures…" : "Gesture error"}
+              </span>
+            )}
+          </div>
         </div>
 
         {source === "camera" && camera.state === "starting" && (
@@ -228,7 +262,6 @@ export default function Viewfinder({
         )}
       </div>
 
-      {/* Computer Graphics HUD Layer Switcher */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl bg-surface-2 px-3 py-2">
         <span className="flex items-center gap-2 text-sm font-semibold text-fg-2">
           <Layers aria-hidden="true" className="h-4 w-4 text-accent" />

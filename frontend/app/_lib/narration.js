@@ -1,4 +1,4 @@
-// Turns structured analysis results into concise, natural, spatially grounded English.
+// Turns structured analysis & tracking results into concise, spatially grounded English.
 // Prefers backend pinhole distance_m & clock-face direction when present, with safe fallback.
 
 const IRREGULAR = {
@@ -184,30 +184,85 @@ export function composeNarration(result, verbosity = "short", prefs = {}) {
   return parts.join(" ");
 }
 
-/** Live mode: announce tracker-confirmed new objects & approaching hazards only (no flicker!). */
-export function composeChange(events, objects, frame) {
-  if (Array.isArray(events) && events.length) {
-    const approaching = events.find((e) => e.type === "approaching");
-    if (approaching) {
-      const where = position(null, frame, approaching.position);
-      return sentence(`Warning: ${approaching.label} approaching ${where.shortPhrase}`);
-    }
-    const added = events.filter((e) => e.type === "new").slice(0, 2);
-    if (added.length) {
-      const phrases = added.map((e) => {
-        const where = position(null, frame, e.position);
-        return `${withCount(e.label, 1)} ${where.shortPhrase}`;
-      });
-      return sentence(`Now in view: ${listJoin(phrases)}`);
-    }
+function zoneWords(zone) {
+  return zone === "center" ? "straight ahead" : `on your ${zone}`;
+}
+
+function activityPhrase(label, activity, zone) {
+  const where = zoneWords(zone);
+  switch (activity) {
+    case "lying_down":
+      return `Warning: ${withCount(label, 1)} ${where} appears to be lying down or fallen`;
+    case "bending_or_sitting":
+      return `${withCount(label, 1)} ${where} bent down or sat down`;
+    case "moving_left":
+      return `${withCount(label, 1)} is moving left`;
+    case "moving_right":
+      return `${withCount(label, 1)} is moving right`;
+    case "moving_away":
+      return `${withCount(label, 1)} ${where} is moving away`;
+    case "approaching":
+      return `${withCount(label, 1)} is approaching ${where}`;
+    default:
+      return `${withCount(label, 1)} ${where}`;
   }
+}
+
+/**
+ * Live mode narration: handles approaching hazards, zone crossings (left -> center -> right),
+ * box-derived activity changes (bending/sitting/falling/moving), departures, and new objects.
+ */
+export function composeChange(events, objects, frame) {
+  if (!Array.isArray(events) || !events.length) return "";
+
+  const approaching = events.find((e) => e.type === "approaching");
+  if (approaching) {
+    const where = position(null, frame, approaching.position);
+    return sentence(`Warning: ${approaching.label} approaching ${where.shortPhrase}`);
+  }
+
+  const activity = events.find((e) => e.type === "activity");
+  if (activity) {
+    const zone = activity.position?.horizontal || "center";
+    return sentence(activityPhrase(activity.label, activity.activity, zone));
+  }
+
+  const moved = events.find((e) => e.type === "zone_change");
+  if (moved) {
+    return sentence(`${moved.label} moved from ${zoneWords(moved.from)} to ${zoneWords(moved.to)}`);
+  }
+
+  const added = events.filter((e) => e.type === "new").slice(0, 2);
+  if (added.length) {
+    const phrases = added.map((e) => {
+      const where = position(null, frame, e.position);
+      return `${withCount(e.label, 1)} ${where.shortPhrase}`;
+    });
+    return sentence(`Now in view: ${listJoin(phrases)}`);
+  }
+
+  const departed = events.find((e) => e.type === "departed");
+  if (departed) {
+    return sentence(`${departed.label} ${zoneWords(departed.position?.horizontal || "center")} is no longer in view`);
+  }
+
   return "";
 }
 
-/** Answer local spatial voice questions ("what's on my left", "closest", "hazards") instantly. */
+/** Answer local spatial voice questions ("left", "right", "closest", "hazards", "people") instantly. */
 export function composeSpatialQuery(queryKind, objects, frame) {
   if (!objects?.length) return "I do not see any objects yet. Describe the scene or turn on live mode first.";
   const ranked = rankObjects(objects, frame);
+
+  if (queryKind === "people") {
+    const people = ranked.filter((o) => o.label === "person");
+    if (!people.length) return "No people are currently detected in front of you.";
+    const items = people.slice(0, 3).map((p) => {
+      const w = position(p.box, frame, p.position);
+      return `${w.phrase}${p.activity && p.activity !== "stationary" ? `, ${p.activity.replace(/_/g, " ")}` : ""}`;
+    });
+    return sentence(`I see ${withCount("person", people.length)}: ${listJoin(items)}`);
+  }
 
   if (queryKind === "left" || queryKind === "right") {
     const sideObjs = ranked.filter((o) => position(o.box, frame, o.position).horizontal === queryKind);
@@ -227,9 +282,8 @@ export function composeSpatialQuery(queryKind, objects, frame) {
     return sentence(`Closest object is ${withCount(closest.label, 1)} ${w.phrase}, at ${w.clock}`);
   }
 
-  // hazards
   const hazards = ranked.filter((o) => HAZARDS.has(o.label));
-  if (!hazards.length) return "No traffic or vehicle hazards detected in front of you.";
+  if (!hazards.length) return "No traffic or vehicle hazards detected in front of you. Path appears clear of vehicles.";
   const top = hazards.slice(0, 2).map((o) => {
     const w = position(o.box, frame, o.position);
     return `${withCount(o.label, 1)} ${w.phrase}`;

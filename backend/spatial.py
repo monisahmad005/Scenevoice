@@ -279,17 +279,48 @@ class _Track:
     hits: int
     last_ts: float
     prev_distance_m: float
+    horizontal: str = "center"
+    baseline_h: float = 0.0
+    activity: str = "stationary"
     approaching: bool = False
     vx: float = 0.0
     vy: float = 0.0
     announced: bool = False
+    last_move_event_ts: float = -999.0
+    missed: int = 0
+
+
+def _infer_box_activity(label: str, box: list[float], baseline_h: float, vx: float, vy: float, approaching: bool, moving_away: bool) -> str:
+    """Estimate coarse human/object activity purely from box trajectory & aspect ratio."""
+    bw, bh = max(1.0, float(box[2])), max(1.0, float(box[3]))
+    aspect = bw / bh
+    if approaching:
+        return "approaching"
+    if moving_away:
+        return "moving_away"
+    if label == "person":
+        if aspect >= 1.35:
+            return "lying_down"
+        if baseline_h > 0 and bh < baseline_h * 0.72 and aspect >= 0.65:
+            return "bending_or_sitting"
+    if abs(vx) >= 38.0:
+        return "moving_right" if vx > 0 else "moving_left"
+    if abs(vy) >= 34.0:
+        return "moving_down" if vy > 0 else "moving_up"
+    return "stationary"
+
+
+def _center_dist(a: list[float], b: list[float]) -> float:
+    acx, acy = a[0] + a[2] / 2.0, a[1] + a[3] / 2.0
+    bcx, bcy = b[0] + b[2] / 2.0, b[1] + b[3] / 2.0
+    return math.hypot(acx - bcx, acy - bcy)
 
 
 class SceneTracker:
-    """Lightweight greedy-IoU tracker that suppresses single-frame flicker in live mode
-    and flags rapidly approaching objects/hazards."""
+    """Greedy-IoU + centroid-fallback tracker that suppresses single-frame flicker
+    and emits continuous movement, zone-crossing, activity, approach, and departure events."""
 
-    def __init__(self, iou_threshold: float = 0.30, confirm_frames: int = 2, max_age_s: float = 4.0):
+    def __init__(self, iou_threshold: float = 0.25, confirm_frames: int = 2, max_age_s: float = 4.0):
         self.iou_threshold = iou_threshold
         self.confirm_frames = max(1, confirm_frames)
         self.max_age_s = max_age_s
@@ -305,18 +336,32 @@ class SceneTracker:
     def update(self, objects: list[dict[str, Any]], now: Optional[float] = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Update tracker with detections for one live frame.
 
-        Returns (enriched_objects, events) where events contain high-value announcements
-        ("approaching" or newly "confirmed" objects) without single-frame spam.
+        Returns (enriched_objects, events) containing:
+          - "new": newly confirmed object/person
+          - "approaching": getting closer rapidly
+          - "zone_change": moved between left / center / right
+          - "activity": posture drop, lateral walk, or receding
+          - "departed": previously announced high-priority object left view
         """
         ts = time.monotonic() if now is None else now
         events: list[dict[str, Any]] = []
         enriched: list[dict[str, Any]] = []
 
         with self._lock:
-            # Drop stale tracks
+            # Drop stale tracks and announce departures for tracked people/hazards
             stale = [tid for tid, t in self._tracks.items() if ts - t.last_ts > self.max_age_s]
             for tid in stale:
-                del self._tracks[tid]
+                t = self._tracks.pop(tid)
+                if t.announced and (t.label in HAZARDS or t.label == "person"):
+                    events.append(
+                        {
+                            "type": "departed",
+                            "label": t.label,
+                            "track_id": t.track_id,
+                            "distance_m": t.distance_m,
+                            "position": {"horizontal": t.horizontal, "distance_m": t.distance_m},
+                        }
+                    )
 
             unmatched_tracks = set(self._tracks.keys())
             for obj in objects:
@@ -325,16 +370,27 @@ class SceneTracker:
                 conf = float(obj["confidence"])
                 pos = obj.get("position") or {}
                 dist_m = float(pos.get("distance_m", 3.5))
+                horiz = pos.get("horizontal", "center")
 
+                # Match by IoU first, then centroid distance fallback for fast lateral movement
                 best_tid = None
-                best_iou = self.iou_threshold
+                best_score = -1.0
                 for tid in unmatched_tracks:
                     t = self._tracks[tid]
                     if t.label != label:
                         continue
-                    score = box_iou(t.box, box)
-                    if score >= best_iou:
-                        best_iou = score
+                    iou = box_iou(t.box, box)
+                    if iou >= self.iou_threshold:
+                        score = 1.0 + iou
+                    else:
+                        max_ref = max(t.box[2], t.box[3], box[2], box[3], 80.0)
+                        cd = _center_dist(t.box, box)
+                        if cd <= max_ref * 1.15:
+                            score = 1.0 - (cd / (max_ref * 1.25))
+                        else:
+                            continue
+                    if score > best_score:
+                        best_score = score
                         best_tid = tid
 
                 if best_tid is not None:
@@ -345,21 +401,76 @@ class SceneTracker:
                     old_cy = t.box[1] + t.box[3] / 2.0
                     new_cx = box[0] + box[2] / 2.0
                     new_cy = box[1] + box[3] / 2.0
-                    alpha = 0.55
+                    alpha = 0.60
                     t.vx = round((new_cx - old_cx) / dt, 1)
                     t.vy = round((new_cy - old_cy) / dt, 1)
+                    old_horiz = t.horizontal
+                    t.horizontal = horiz
                     t.prev_distance_m = t.distance_m
                     t.distance_m = round(alpha * dist_m + (1.0 - alpha) * t.distance_m, 1)
                     t.confidence = round(alpha * conf + (1.0 - alpha) * t.confidence, 3)
                     t.box = [round(v, 1) for v in box]
                     t.hits += 1
+                    t.missed = 0
                     t.last_ts = ts
+                    if box[3] > t.baseline_h:
+                        t.baseline_h = box[3]
+                    else:
+                        t.baseline_h = 0.96 * t.baseline_h + 0.04 * box[3]
+
                     delta_d = t.distance_m - t.prev_distance_m
-                    speed_approach = -delta_d / dt  # positive m/s toward camera
+                    speed_approach = -delta_d / dt
                     was_approaching = t.approaching
-                    t.approaching = speed_approach >= 0.45 or (delta_d <= -0.55 and t.distance_m < 4.5)
+                    t.approaching = speed_approach >= 0.40 or (delta_d <= -0.50 and t.distance_m < 4.8)
+                    moving_away = (-speed_approach) >= 0.45 or delta_d >= 0.65
+
+                    old_activity = t.activity
+                    t.activity = _infer_box_activity(label, t.box, t.baseline_h, t.vx, t.vy, t.approaching, moving_away)
+
                     if t.approaching and not was_approaching and (label in HAZARDS or label == "person"):
-                        events.append({"type": "approaching", "label": label, "track_id": t.track_id, "distance_m": t.distance_m, "position": pos})
+                        t.last_move_event_ts = ts
+                        events.append(
+                            {
+                                "type": "approaching",
+                                "label": label,
+                                "track_id": t.track_id,
+                                "distance_m": t.distance_m,
+                                "activity": "approaching",
+                                "position": {**pos, "horizontal": horiz, "distance_m": t.distance_m},
+                            }
+                        )
+                    elif t.announced and horiz != old_horiz and ts - t.last_move_event_ts >= 1.8:
+                        t.last_move_event_ts = ts
+                        events.append(
+                            {
+                                "type": "zone_change",
+                                "label": label,
+                                "track_id": t.track_id,
+                                "from": old_horiz,
+                                "to": horiz,
+                                "distance_m": t.distance_m,
+                                "activity": t.activity,
+                                "position": {**pos, "horizontal": horiz, "distance_m": t.distance_m},
+                            }
+                        )
+                    elif (
+                        t.announced
+                        and t.activity != old_activity
+                        and t.activity != "stationary"
+                        and (label == "person" or label in HAZARDS)
+                        and (t.activity == "lying_down" or ts - t.last_move_event_ts >= 2.0)
+                    ):
+                        t.last_move_event_ts = ts
+                        events.append(
+                            {
+                                "type": "activity",
+                                "label": label,
+                                "track_id": t.track_id,
+                                "activity": t.activity,
+                                "distance_m": t.distance_m,
+                                "position": {**pos, "horizontal": horiz, "distance_m": t.distance_m},
+                            }
+                        )
                 else:
                     tid = self._next_id
                     self._next_id += 1
@@ -372,15 +483,25 @@ class SceneTracker:
                         hits=1,
                         last_ts=ts,
                         prev_distance_m=dist_m,
+                        horizontal=horiz,
+                        baseline_h=box[3],
                     )
                     self._tracks[tid] = t
 
-                # Critical close hazards bypass multi-frame wait for immediate safety warning
-                immediate_hazard = label in HAZARDS and conf >= 0.52 and t.distance_m < 3.5
+                immediate_hazard = label in HAZARDS and conf >= 0.50 and t.distance_m < 3.5
                 confirmed = t.hits >= self.confirm_frames or immediate_hazard
                 if confirmed and not t.announced:
                     t.announced = True
-                    events.append({"type": "new", "label": label, "track_id": t.track_id, "distance_m": t.distance_m, "position": pos})
+                    events.append(
+                        {
+                            "type": "new",
+                            "label": label,
+                            "track_id": t.track_id,
+                            "distance_m": t.distance_m,
+                            "activity": t.activity,
+                            "position": {**pos, "horizontal": horiz, "distance_m": t.distance_m},
+                        }
+                    )
 
                 new_pos = dict(pos)
                 new_pos["distance_m"] = t.distance_m
@@ -394,9 +515,13 @@ class SceneTracker:
                         "hits": t.hits,
                         "confirmed": confirmed,
                         "approaching": t.approaching,
+                        "activity": t.activity,
                         "velocity": {"vx": t.vx, "vy": t.vy},
                     }
                 )
+
+            for tid in unmatched_tracks:
+                self._tracks[tid].missed += 1
 
         return rank_objects(enriched), events
 

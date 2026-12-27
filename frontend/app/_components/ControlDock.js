@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import {
+  Activity,
   AudioLines,
   Ear,
   Hand,
@@ -90,6 +91,11 @@ export default function ControlDock(props) {
     wakeState,
     wakeEnabled,
     onToggleWake,
+    wakeInterim,
+    wakeLastHeard,
+    micLevel = 0,
+    activityEnabled,
+    onToggleActivity,
     gesturesEnabled,
     onToggleGestures,
     onSweep,
@@ -109,19 +115,57 @@ export default function ControlDock(props) {
     setQuestion("");
   };
 
-  const wakeLabel =
-    wakeState === "awake"
-      ? "Listening…"
-      : wakeEnabled
-        ? "Wake: on"
-        : "Wake word";
+  const wakeLabel = wakeState === "awake" ? "Awake…" : wakeEnabled ? "Wake: on" : "Wake word";
+  const showVoiceStrip = wakeState === "listening" || wakeState === "awake" || wakeState === "error" || listening || wakeLastHeard;
 
   return (
     <>
       <section id="main" aria-label="Controls" className="card flex scroll-mt-4 flex-col gap-3 p-3 sm:p-4">
         <DescribeButton busy={busy} busyLabel={busyLabel} onDescribe={onDescribe} />
 
-        {/* Active Find Object beacon banner */}
+        {/* Real-time Wake Word / Mic Transcript Diagnostic Bar */}
+        {showVoiceStrip && (
+          <div
+            className={cx(
+              "flex items-center gap-3 rounded-2xl border px-3.5 py-2 text-sm font-semibold",
+              wakeState === "awake" || listening
+                ? "border-amber bg-amber-soft text-fg"
+                : wakeState === "error"
+                  ? "border-danger bg-danger-soft text-fg"
+                  : "border-line bg-surface-2 text-fg-2"
+            )}
+          >
+            {wakeState === "error" ? (
+              <MicOff aria-hidden="true" className="h-4 w-4 shrink-0 text-danger" />
+            ) : (
+              <span aria-hidden="true" className="flex h-4 w-4 shrink-0 items-center justify-center gap-[2px]">
+                {[0.5, 1, 0.7].map((mult, idx) => (
+                  <span
+                    key={idx}
+                    className={cx("w-[3px] rounded-full transition-all duration-100", wakeState === "awake" || listening ? "bg-amber" : "bg-accent")}
+                    style={{ height: `${Math.max(25, Math.min(100, micLevel * 100 * mult + 22))}%` }}
+                  />
+                ))}
+              </span>
+            )}
+            <span className="min-w-0 flex-1 truncate">
+              {wakeState === "awake"
+                ? wakeInterim
+                  ? `Hearing: “${wakeInterim}”`
+                  : "Awake! Speak your command now…"
+                : listening
+                  ? "Listening for one command…"
+                  : wakeState === "error"
+                    ? "Mic blocked — click Wake word to retry after allowing permission."
+                    : wakeInterim
+                      ? `Hearing: “${wakeInterim}”`
+                      : wakeLastHeard
+                        ? `Last heard: “${wakeLastHeard}”`
+                        : "Mic ready — say “Hey SceneVoice” followed by a command."}
+            </span>
+          </div>
+        )}
+
         {findTarget && (
           <div className="flex items-center gap-3 rounded-2xl border border-amber bg-amber-soft px-4 py-2.5 text-sm font-bold text-fg">
             <Search aria-hidden="true" className="h-4 w-4 shrink-0 text-amber" />
@@ -157,14 +201,24 @@ export default function ControlDock(props) {
             disabled={!liveAvailable && !live}
             title={liveAvailable ? "Track objects & approaching hazards" : "Live mode needs the camera"}
           />
+          <ToolButton
+            icon={Activity}
+            label={activityEnabled ? "Activity: on" : "Activity"}
+            shortcut="T"
+            onClick={onToggleActivity}
+            active={activityEnabled}
+            aria-pressed={activityEnabled}
+            disabled={!liveAvailable && !activityEnabled}
+            title="Real-time person pose & motion tracking"
+          />
           {voiceSupported ? (
             <ToolButton
-              icon={listening ? MicOff : Mic}
-              label={listening ? "Listening" : "Voice cmd"}
+              icon={listening || wakeState === "awake" ? MicOff : Mic}
+              label={listening || wakeState === "awake" ? "Listening" : "Voice cmd"}
               shortcut="V"
               onClick={onVoice}
-              active={listening}
-              aria-pressed={listening}
+              active={listening || wakeState === "awake"}
+              aria-pressed={listening || wakeState === "awake"}
             />
           ) : (
             <ToolButton icon={MicOff} label="Voice unavailable" disabled title="Speech recognition needs Chrome or Edge" />
@@ -189,16 +243,12 @@ export default function ControlDock(props) {
             disabled={!liveAvailable && !gesturesEnabled}
             title="MediaPipe webcam hand gestures"
           />
-          <ToolButton
-            icon={Radar}
-            label="Audio sweep"
-            shortcut="E"
-            onClick={onSweep}
-            title="3D left-to-right stereo sonar sweep"
-          />
         </div>
 
-        {/* Visual Q&A bar (grounded SmolVLM question answering) */}
+        <div className="flex flex-wrap items-center gap-2">
+          <ToolButton icon={Radar} label="3D Audio sweep" shortcut="E" onClick={onSweep} className="flex-1" />
+        </div>
+
         <form onSubmit={submitQuestion} className="flex items-center gap-2 rounded-2xl border border-line bg-surface-2 p-1.5 pl-3">
           <MessageSquare aria-hidden="true" className="h-4 w-4 shrink-0 text-iris" />
           <label htmlFor="vqa-input" className="sr-only">
@@ -209,7 +259,7 @@ export default function ControlDock(props) {
             type="text"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Ask about the scene (e.g. Is there a door?)"
+            placeholder="Ask anything (e.g. What is that person doing?)"
             className="min-h-10 min-w-0 flex-1 bg-transparent text-sm font-semibold text-fg placeholder:text-fg-3 focus:outline-none"
           />
           <button
@@ -241,7 +291,6 @@ export default function ControlDock(props) {
         </div>
       </section>
 
-      {/* Thumb-reach quick actions on phones. */}
       <nav
         aria-label="Quick actions"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-bg/90 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur-lg lg:hidden"

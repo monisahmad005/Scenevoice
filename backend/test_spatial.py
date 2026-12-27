@@ -60,6 +60,44 @@ class TestSpatialLogic(unittest.TestCase):
         self.assertTrue(en_car2[0]["approaching"])
         self.assertTrue(any(e["type"] == "approaching" for e in ev_car2))
 
+    def test_tracker_zone_change_activity_and_departure(self):
+        tracker = spatial.SceneTracker(iou_threshold=0.25, confirm_frames=1, max_age_s=2.0)
+        p_left = {
+            "label": "person",
+            "confidence": 0.9,
+            "box": [60, 100, 120, 320],
+            "position": {"horizontal": "left", "distance": "nearby", "distance_m": 3.0},
+        }
+        en1, ev1 = tracker.update([p_left], now=0.0)
+        self.assertEqual(ev1[0]["type"], "new")
+        tid = en1[0]["track_id"]
+
+        # Person moves quickly to center (low IoU, matched via centroid fallback!)
+        p_center = {
+            "label": "person",
+            "confidence": 0.9,
+            "box": [220, 100, 120, 320],
+            "position": {"horizontal": "center", "distance": "nearby", "distance_m": 3.0},
+        }
+        en2, ev2 = tracker.update([p_center], now=2.0)
+        self.assertEqual(en2[0]["track_id"], tid)
+        self.assertTrue(any(e["type"] == "zone_change" and e["from"] == "left" and e["to"] == "center" for e in ev2))
+
+        # Person bends down / falls (horizontal aspect ratio >= 1.35)
+        p_fallen = {
+            "label": "person",
+            "confidence": 0.88,
+            "box": [220, 260, 260, 150],
+            "position": {"horizontal": "center", "distance": "nearby", "distance_m": 3.0},
+        }
+        en3, ev3 = tracker.update([p_fallen], now=3.8)
+        self.assertEqual(en3[0]["activity"], "lying_down")
+        self.assertTrue(any(e["type"] == "activity" and e["activity"] == "lying_down" for e in ev3))
+
+        # Person leaves view past max_age_s -> departed event
+        _, ev4 = tracker.update([], now=6.5)
+        self.assertTrue(any(e["type"] == "departed" and e["label"] == "person" for e in ev4))
+
     def test_frame_cache_hamming_and_ttl(self):
         cache = spatial.FrameCache(ttl_s=5.0, max_hamming=2)
         cache.put(0b11110000, "objects|live=0|q=", {"ok": True}, now=10.0)

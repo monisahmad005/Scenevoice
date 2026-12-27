@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Boxes, History, ScanText, Volume2 } from "lucide-react";
+import { Activity, Boxes, History, ScanText, Volume2 } from "lucide-react";
 import { BOX_COLORS, confidenceWord, position, withCount } from "../_lib/narration";
 import { cx } from "./ui";
 
@@ -18,7 +18,8 @@ function ObjectsPanel({ result, onHighlight, onSpeak }) {
         const where = position(object.box, result.frame, object.position);
         const color = object.approaching ? "#ff5c72" : BOX_COLORS[index % BOX_COLORS.length];
         const pct = Math.round((object.confidence || 0) * 100);
-        const spoken = `${withCount(object.label, 1)} at ${where.clock}, ${where.phrase}. ${confidenceWord(object.confidence)} confidence.`;
+        const act = object.activity && object.activity !== "stationary" ? ` · ${object.activity.replace(/_/g, " ")}` : "";
+        const spoken = `${withCount(object.label, 1)} at ${where.clock}, ${where.phrase}${act}. ${confidenceWord(object.confidence)} confidence.`;
         return (
           <li key={`${object.track_id ?? object.label}-${index}`}>
             <button
@@ -42,9 +43,10 @@ function ObjectsPanel({ result, onHighlight, onSpeak }) {
                 </span>
                 <span className="block text-sm text-fg-3 first-letter:uppercase">
                   {where.clock} · {where.phrase}
+                  {act}
                 </span>
               </span>
-              <span className="flex w-24 shrink-0 flex-col items-end gap-1">
+              <span className="flex w-20 shrink-0 flex-col items-end gap-1">
                 <span className="font-mono text-sm font-semibold text-fg-2">{pct}%</span>
                 <span aria-hidden="true" className="h-1.5 w-full overflow-hidden rounded-full bg-surface-3">
                   <span className="block h-full rounded-full" style={{ width: `${pct}%`, background: color }} />
@@ -55,6 +57,34 @@ function ObjectsPanel({ result, onHighlight, onSpeak }) {
           </li>
         );
       })}
+    </ul>
+  );
+}
+
+function ActivityPanel({ activityLog = [], onSpeak }) {
+  if (!activityLog.length) return <Empty>Movement and human activity events (walking, waving, sitting, bending, approaching) appear here in real time.</Empty>;
+  return (
+    <ul className="flex flex-col gap-2">
+      {activityLog.map((entry) => (
+        <li key={entry.id}>
+          <button
+            type="button"
+            onClick={() => onSpeak(entry.spoken || entry.label)}
+            className={cx(
+              "flex w-full items-center gap-3 rounded-2xl border px-3 py-2.5 text-left transition-colors",
+              entry.urgent ? "border-danger bg-danger-soft" : "border-line bg-surface-2 hover:border-line-strong"
+            )}
+          >
+            <Activity aria-hidden="true" className={cx("h-4 w-4 shrink-0", entry.urgent ? "text-danger" : "text-iris")} />
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-bold text-fg">{entry.spoken || entry.label}</span>
+              <span className="block text-xs font-semibold text-fg-3">
+                {entry.at} · {entry.source || "pose"}
+              </span>
+            </span>
+          </button>
+        </li>
+      ))}
     </ul>
   );
 }
@@ -116,11 +146,12 @@ function HistoryPanel({ history, currentId, onRestore }) {
   );
 }
 
-export default function InsightTabs({ result, history, onHighlight, onSpeak, onRestore }) {
+export default function InsightTabs({ result, history, activityLog, onHighlight, onSpeak, onRestore }) {
   const [tab, setTab] = useState("objects");
   const refs = useRef({});
   const tabs = [
     { id: "objects", label: "Objects", icon: Boxes, count: result?.objects.length },
+    { id: "activity", label: "Activity", icon: Activity, count: activityLog?.length || undefined },
     { id: "text", label: "Text", icon: ScanText, count: result?.text.length },
     { id: "history", label: "History", icon: History, count: history.length || undefined },
   ];
@@ -137,7 +168,7 @@ export default function InsightTabs({ result, history, onHighlight, onSpeak, onR
 
   return (
     <section aria-label="Scene details" className="card flex flex-col gap-4 p-3 sm:p-4">
-      <div role="tablist" aria-label="Scene details" className="flex gap-1 rounded-2xl bg-surface-2 p-1">
+      <div role="tablist" aria-label="Scene details" className="flex gap-1 overflow-x-auto rounded-2xl bg-surface-2 p-1">
         {tabs.map((item, index) => {
           const selected = tab === item.id;
           const Icon = item.icon;
@@ -154,14 +185,14 @@ export default function InsightTabs({ result, history, onHighlight, onSpeak, onR
               onClick={() => setTab(item.id)}
               onKeyDown={(event) => onKeyDown(event, index)}
               className={cx(
-                "inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl px-2 text-sm font-bold transition-colors",
+                "inline-flex min-h-11 shrink-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-bold transition-colors sm:text-sm",
                 selected ? "bg-surface text-fg shadow-sm ring-1 ring-line" : "text-fg-3 hover:text-fg"
               )}
             >
               <Icon aria-hidden="true" className="h-4 w-4" strokeWidth={2.4} />
               {item.label}
               {item.count != null && (
-                <span className={cx("rounded-full px-2 font-mono text-xs", selected ? "bg-accent text-accent-ink" : "bg-surface-3 text-fg-2")}>
+                <span className={cx("rounded-full px-1.5 font-mono text-xs", selected ? "bg-accent text-accent-ink" : "bg-surface-3 text-fg-2")}>
                   {item.count}
                 </span>
               )}
@@ -171,6 +202,7 @@ export default function InsightTabs({ result, history, onHighlight, onSpeak, onR
       </div>
       <div id={`panel-${tab}`} role="tabpanel" aria-labelledby={`tab-${tab}`} className="max-h-[26rem] overflow-y-auto pr-1">
         {tab === "objects" && <ObjectsPanel result={result} onHighlight={onHighlight} onSpeak={onSpeak} />}
+        {tab === "activity" && <ActivityPanel activityLog={activityLog} onSpeak={onSpeak} />}
         {tab === "text" && <TextPanel result={result} onSpeak={onSpeak} />}
         {tab === "history" && <HistoryPanel history={history} currentId={result?.id} onRestore={onRestore} />}
       </div>
