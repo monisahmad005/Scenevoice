@@ -2,8 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 
-// User preferences, persisted in localStorage and shared through a tiny external store
-// so every component reads the same values without prop drilling.
+// User preferences persisted in localStorage.
 
 const KEY = "scenevoice.settings";
 
@@ -17,8 +16,16 @@ export const DEFAULT_SETTINGS = {
   verbosity: "short", // short | detailed
   earcons: true,
   haptics: true,
-  liveInterval: 3, // seconds between live-mode checks
-  showBoxes: true,
+  spatialAudio: true, // 3D HRTF directional audio sonar
+  streaming: true, // progressive stage-by-stage results
+  wakeWord: false, // hands-free "Hey SceneVoice" listener
+  wakePhrase: "hey scenevoice",
+  gestures: false, // MediaPipe camera hand gestures
+  touchGestures: true, // double-tap / swipe controls on viewfinder
+  hudMode: "all", // all | boxes | depth | off
+  showBoxes: true, // kept synced with hudMode for backwards compatibility
+  showRadar: true, // 2.5D egocentric spatial radar minimap
+  liveInterval: 1.5, // seconds between live-mode checks (faster now at 416px)
   adaptive: true, // learn from behaviour (on this device only)
   onboarded: false,
 };
@@ -33,7 +40,6 @@ function load() {
   try {
     const saved = JSON.parse(window.localStorage.getItem(KEY) || "{}");
     state = { ...DEFAULT_SETTINGS, ...saved };
-    // The pre-paint script may have chosen "contrast" from the OS preference.
     if (!saved.theme) state.theme = document.documentElement.dataset.theme || DEFAULT_SETTINGS.theme;
   } catch {
     state = DEFAULT_SETTINGS;
@@ -59,7 +65,7 @@ export function updateSettings(patch) {
   try {
     window.localStorage.setItem(KEY, JSON.stringify(state));
   } catch {
-    // storage can be unavailable in private windows; the setting still applies this session
+    // storage unavailable: still applies for this session
   }
   applyToDocument(state);
   listeners.forEach((listener) => listener());

@@ -15,25 +15,34 @@ function ObjectsPanel({ result, onHighlight, onSpeak }) {
   return (
     <ul className="flex flex-col gap-2" onMouseLeave={() => onHighlight(null)}>
       {result.objects.map((object, index) => {
-        const where = position(object.box, result.frame);
-        const color = BOX_COLORS[index % BOX_COLORS.length];
-        const pct = Math.round(object.confidence * 100);
-        const spoken = `${withCount(object.label, 1)}, ${where.phrase}. ${confidenceWord(object.confidence)} confidence.`;
+        const where = position(object.box, result.frame, object.position);
+        const color = object.approaching ? "#ff5c72" : BOX_COLORS[index % BOX_COLORS.length];
+        const pct = Math.round((object.confidence || 0) * 100);
+        const spoken = `${withCount(object.label, 1)} at ${where.clock}, ${where.phrase}. ${confidenceWord(object.confidence)} confidence.`;
         return (
-          <li key={`${object.label}-${index}`}>
+          <li key={`${object.track_id ?? object.label}-${index}`}>
             <button
               type="button"
               onMouseEnter={() => onHighlight(index)}
               onFocus={() => onHighlight(index)}
               onBlur={() => onHighlight(null)}
-              onClick={() => onSpeak(spoken)}
+              onClick={() => onSpeak(spoken, object)}
               aria-label={`${spoken} Press to hear it.`}
               className="group flex w-full items-center gap-3 rounded-2xl border border-line bg-surface-2 px-3 py-2.5 text-left transition-colors hover:border-line-strong hover:bg-surface-3"
             >
               <span aria-hidden="true" className="h-9 w-1.5 shrink-0 rounded-full" style={{ background: color }} />
               <span className="min-w-0 flex-1">
-                <span className="block font-bold capitalize text-fg">{object.label}</span>
-                <span className="block text-sm text-fg-3 first-letter:uppercase">{where.phrase}</span>
+                <span className="flex items-center gap-2 font-bold capitalize text-fg">
+                  {object.label}
+                  {object.approaching && (
+                    <span className="rounded-full bg-danger-soft px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-danger">
+                      Approaching
+                    </span>
+                  )}
+                </span>
+                <span className="block text-sm text-fg-3 first-letter:uppercase">
+                  {where.clock} · {where.phrase}
+                </span>
               </span>
               <span className="flex w-24 shrink-0 flex-col items-end gap-1">
                 <span className="font-mono text-sm font-semibold text-fg-2">{pct}%</span>

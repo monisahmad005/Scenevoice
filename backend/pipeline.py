@@ -1,7 +1,10 @@
-"""Analysis pipeline: OpenCV decode -> YOLO objects -> EasyOCR text -> VLM description.
+"""Analysis pipeline:
+OpenCV decode -> dHash cache -> optional CLAHE low-light boost -> YOLO objects (with per-class
+thresholds + class-aware metric distance + IoU tracking) -> depth/proximity grid ->
+gated RapidOCR/EasyOCR -> grounded VLM description / Visual Q&A.
 
-Each stage is timed. A stage whose model is unavailable is skipped with a plain-language
-warning instead of failing the whole request, so the user always gets an answer.
+Supports both one-shot analyze_image() and progressive streaming analyze_stream() so the UI
+speaks detected objects & hazards in ~150-250 ms instead of waiting for the VLM to finish.
 """
 
 from __future__ import annotations
@@ -10,16 +13,22 @@ import base64
 import re
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from typing import Iterator, Optional
 
 import cv2
 import numpy as np
 
 import config
+import spatial
 from models import SLOTS
 
 TASKS = ("objects", "text", "describe")
-_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="stage")
+TRACKER = spatial.SceneTracker(
+    iou_threshold=config.TRACK_IOU_THRESHOLD,
+    confirm_frames=config.TRACK_CONFIRM_FRAMES,
+    max_age_s=config.TRACK_MAX_AGE_S,
+)
+CACHE = spatial.FrameCache(ttl_s=config.CACHE_TTL_S, max_hamming=config.CACHE_MAX_HAMMING)
 
 
 class ImageError(ValueError):
@@ -62,65 +71,77 @@ def image_quality(image: np.ndarray) -> list[str]:
     tips = []
     brightness = float(gray.mean())
     if brightness < 45:
-        tips.append("The image is very dark. Turn on a light or move toward a window.")
+        tips.append("The image is very dark. Low-light boost was applied, or turn on a light.")
     elif brightness > 225:
-        tips.append("The image is very bright. Avoid pointing at a light or window.")
+        tips.append("The image is very bright. Avoid pointing directly at a light or window.")
     if cv2.Laplacian(gray, cv2.CV_64F).var() < 25:
         tips.append("The image looks blurry. Hold the camera still for a moment.")
     return tips
 
 
-# ---- Spatial language ---------------------------------------------------------------------
-
-
-def position(box, width: int, height: int) -> dict:
-    x, y, w, h = box
-    cx = (x + w / 2) / width
-    area = (w * h) / (width * height)
-    horizontal = "left" if cx < 0.36 else "right" if cx > 0.64 else "center"
-    distance = "close" if area > 0.18 else "nearby" if area > 0.035 else "far"
-    return {"horizontal": horizontal, "distance": distance}
-
-
-def _phrase(pos: dict) -> str:
-    side = "straight ahead" if pos["horizontal"] == "center" else f"on your {pos['horizontal']}"
-    if pos["distance"] == "close":
-        return f"{side}, close to you"
-    if pos["distance"] == "far":
-        return f"{side}, further away"
-    return side
-
-
 # ---- Stages -------------------------------------------------------------------------------
 
 
-def detect_objects(image: np.ndarray) -> list[dict]:
+def detect_objects(image: np.ndarray, *, live: bool = False) -> list[dict]:
     model = SLOTS["detector"].get(wait_s=30)
     if model is None:
         raise ModelUnavailable("Object detection is not available yet.")
     height, width = image.shape[:2]
+    frame_area = float(max(1, width * height))
+    imgsz = config.YOLO_LIVE_IMGSZ if live else config.YOLO_IMGSZ
+    # Run detector at lowest class threshold, then filter per-class so hazards keep high recall
+    # while noisy indoor classes require higher confidence.
+    min_req_conf = max(0.20, config.YOLO_CONF - 0.10)
     with SLOTS["detector"].run_lock:
-        results = model.predict(image, conf=config.YOLO_CONF, imgsz=config.YOLO_IMGSZ, verbose=False)
+        results = model.predict(image, conf=min_req_conf, imgsz=imgsz, verbose=False)
     objects = []
     for result in results:
         names = result.names
         for box in result.boxes:
+            label = str(names[int(box.cls[0])])
+            conf = float(box.conf[0])
+            if conf < spatial.class_threshold(label, config.YOLO_CONF):
+                continue
             x1, y1, x2, y2 = (float(v) for v in box.xyxy[0].tolist())
-            rect = [round(x1), round(y1), round(x2 - x1), round(y2 - y1)]
+            bw, bh = max(1.0, x2 - x1), max(1.0, y2 - y1)
+            if (bw * bh) / frame_area < config.YOLO_MIN_BOX_AREA:
+                continue
+            rect = [round(x1), round(y1), round(bw), round(bh)]
+            pos = spatial.estimate_position(label, rect, width, height)
             objects.append(
                 {
-                    "label": str(names[int(box.cls[0])]),
-                    "confidence": round(float(box.conf[0]), 3),
+                    "label": label,
+                    "confidence": round(conf, 3),
                     "box": rect,
-                    "position": position(rect, width, height),
+                    "position": pos,
+                    "confirmed": True,
+                    "approaching": False,
                 }
             )
-    objects.sort(key=lambda item: -item["confidence"])
+    objects = spatial.rank_objects(objects)
     return objects[: config.YOLO_MAX_OBJECTS]
 
 
+def compute_depth_grid(image: np.ndarray, objects: list[dict]) -> tuple[list[list[float]], str]:
+    if not config.DEPTH_ENABLED:
+        return [], "disabled"
+    height, width = image.shape[:2]
+    slot = SLOTS.get("depth")
+    if slot and slot.state == "ready" and hasattr(slot.instance, "predict_grid"):
+        try:
+            with slot.run_lock:
+                grid = slot.instance.predict_grid(image, config.DEPTH_GRID_W, config.DEPTH_GRID_H)
+            return grid, "onnx"
+        except Exception as exc:
+            print(f"[pipeline] depth ONNX failed ({exc}); using heuristic")
+    return (
+        spatial.estimate_depth_grid(image, objects, width, height, config.DEPTH_GRID_W, config.DEPTH_GRID_H),
+        "heuristic",
+    )
+
+
 def _group_lines(words: list[dict]) -> list[dict]:
-    """Merge EasyOCR word boxes into reading-order lines (top-to-bottom, left-to-right)."""
+    """Merge OCR word boxes into reading-order lines (top-to-bottom, left-to-right)."""
     words = sorted(words, key=lambda w: w["box"][1] + w["box"][3] / 2)
     lines: list[list[dict]] = []
     for word in words:
@@ -129,7 +150,7 @@ def _group_lines(words: list[dict]) -> list[dict]:
             last = lines[-1]
             ref = sum(w["box"][1] + w["box"][3] / 2 for w in last) / len(last)
             avg_h = sum(w["box"][3] for w in last) / len(last)
-            if abs(cy - ref) < 0.45 * max(avg_h, word["box"][3]):
+            if abs(cy - ref) < 0.48 * max(avg_h, word["box"][3]):
                 last.append(word)
                 continue
         lines.append([word])
@@ -147,17 +168,21 @@ def _group_lines(words: list[dict]) -> list[dict]:
                 "box": [x1, y1, x2 - x1, y2 - y1],
             }
         )
-    return merged
+    return spatial.clean_ocr_lines(merged)
 
 
-def read_text(image: np.ndarray) -> list[dict]:
-    reader = SLOTS["ocr"].get(wait_s=60)
+def read_text(image: np.ndarray, *, force: bool = False) -> tuple[list[dict], bool, str]:
+    """Return (lines, skipped_by_gate, engine_name)."""
+    if config.OCR_FAST_GATE and not force and not spatial.has_text_candidates(image):
+        return [], True, "gated"
+    slot = SLOTS["ocr"]
+    reader = slot.get(wait_s=60)
     if reader is None:
         raise ModelUnavailable("Text reading is not available yet.")
     height, width = image.shape[:2]
     scale = min(1.0, config.OCR_MAX_PX / max(height, width))
     work = cv2.resize(image, (round(width * scale), round(height * scale))) if scale < 1 else image
-    with SLOTS["ocr"].run_lock:
+    with slot.run_lock:
         raw = reader.readtext(work, decoder="greedy", batch_size=4, canvas_size=config.OCR_MAX_PX, mag_ratio=1.0)
     words = []
     for points, value, confidence in raw:
@@ -173,12 +198,8 @@ def read_text(image: np.ndarray) -> list[dict]:
                 "box": [round(min(xs)), round(min(ys)), round(max(xs) - min(xs)), round(max(ys) - min(ys))],
             }
         )
-    return _group_lines(words)
+    return _group_lines(words), False, slot.engine or "ocr"
 
-
-# Chosen by comparing four prompts on test photos: the shortest prompt gave the most
-# accurate, least verbose answers from the 256M model and was also the fastest (~4 s on CPU).
-_VLM_PROMPT = "What is in this image? Answer in one short sentence."
 
 _PREFIXES = re.compile(
     r"^(?:(?:in|in front of)\s+)?(?:the|this)\s+(?:image|picture|photo|photograph|scene)"
@@ -209,7 +230,12 @@ def clean_description(text: str) -> str:
     return text if text[-1] in ".!?" else text + "."
 
 
-def describe_with_vlm(image: np.ndarray) -> str:
+def describe_with_vlm(
+    image: np.ndarray,
+    objects: list[dict] | None = None,
+    text_lines: list[dict] | None = None,
+    question: Optional[str] = None,
+) -> str:
     describer = SLOTS["vlm"].get()
     if describer is None:
         raise ModelUnavailable("The scene description model is not ready.")
@@ -218,117 +244,184 @@ def describe_with_vlm(image: np.ndarray) -> str:
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     pil = Image.fromarray(rgb)
     pil.thumbnail((config.VLM_IMAGE_PX, config.VLM_IMAGE_PX))
+    prompt = spatial.build_vlm_prompt(objects or [], text_lines or [], question=question)
     with SLOTS["vlm"].run_lock:
-        answer = describer.describe(pil, _VLM_PROMPT)
+        answer = describer.describe(pil, prompt)
     return clean_description(answer)
 
 
-def _with_article(label: str) -> str:
-    return ("an " if label[0].lower() in "aeiou" else "a ") + label
+def reset_tracker() -> None:
+    TRACKER.reset()
 
 
-def _plural(label: str, count: int) -> str:
-    if count == 1:
-        return _with_article(label)
-    irregular = {"person": "people", "knife": "knives", "mouse": "mice", "sheep": "sheep", "bus": "buses", "bench": "benches", "couch": "couches", "glass": "glasses"}
-    return f"{count} {irregular.get(label, label + 's')}"
+def cache_stats() -> dict:
+    return CACHE.stats()
 
 
-def template_description(objects: list[dict]) -> str:
-    """Grounded fallback built only from detections, used when the VLM is unavailable."""
-    if not objects:
-        return ""
-    counts: dict[str, list[dict]] = {}
-    for obj in objects:
-        counts.setdefault(obj["label"], []).append(obj)
-    parts = []
-    for label, items in sorted(counts.items(), key=lambda kv: -len(kv[1]))[:3]:
-        biggest = max(items, key=lambda o: o["box"][2] * o["box"][3])
-        parts.append(f"{_plural(label, len(items))} {_phrase(biggest['position'])}")
-    text = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
-    return text[0].upper() + text[1:] + "."
+# ---- Orchestration (streaming + one-shot) -------------------------------------------------
 
 
-# ---- Orchestration ------------------------------------------------------------------------
+def _cache_key(tasks: list[str], live: bool, question: Optional[str]) -> str:
+    return f"{','.join(sorted(tasks))}|live={int(live)}|q={(question or '').strip().lower()}"
 
 
-def analyze_image(data_url, tasks=None) -> dict:
+def analyze_stream(
+    data_url,
+    tasks=None,
+    *,
+    live: bool = False,
+    question: Optional[str] = None,
+    bypass_cache: bool = False,
+) -> Iterator[dict]:
+    """Yield progressive events: meta -> objects -> text -> describe (final)."""
     tasks = [t for t in (tasks or TASKS) if t in TASKS] or list(TASKS)
+    if question and "describe" not in tasks:
+        tasks.append("describe")
     timings: dict[str, int] = {}
     warnings: list[str] = []
     total_start = time.perf_counter()
+    scan_id = uuid.uuid4().hex[:12]
 
     start = time.perf_counter()
-    image = decode_image(data_url)
-    height, width = image.shape[:2]
+    raw_image = decode_image(data_url)
+    height, width = raw_image.shape[:2]
     timings["decode"] = _ms(start)
 
+    # Check perceptual dHash cache (skip cache in live mode because tracking needs frame deltas)
+    dhash = spatial.compute_dhash(raw_image)
+    ckey = _cache_key(tasks, live, question)
+    if not live and not bypass_cache:
+        cached = CACHE.get(dhash, ckey)
+        if cached is not None:
+            cached["scan_id"] = scan_id
+            cached["cache_hit"] = True
+            cached["processing_ms"] = {**cached.get("processing_ms", {}), "decode": timings["decode"], "total": _ms(total_start)}
+            yield {"event": "meta", "scan_id": scan_id, "tasks": tasks, "frame": cached["frame"], "cache_hit": True, "enhanced": cached.get("enhanced", False)}
+            if "objects" in tasks or "describe" in tasks:
+                yield {"event": "objects", "scan_id": scan_id, "objects": cached["objects"], "depth_grid": cached.get("depth_grid", []), "depth_engine": cached.get("depth_engine", "heuristic"), "events": [], "processing_ms": cached["processing_ms"]}
+            if "text" in tasks:
+                yield {"event": "text", "scan_id": scan_id, "text": cached["text"], "ocr_skipped": cached.get("ocr_skipped", False), "ocr_engine": cached.get("ocr_engine", ""), "processing_ms": cached["processing_ms"]}
+            yield {"event": "final", **cached}
+            return
+
+    # Optional low-light CLAHE boost improves both YOLO recall & OCR accuracy in dim rooms
+    image, enhanced = spatial.enhance_for_vision(raw_image) if config.LOW_LIGHT_ENHANCE else (raw_image, False)
+    if not live:
+        warnings.extend(image_quality(raw_image))
+
+    yield {
+        "event": "meta",
+        "scan_id": scan_id,
+        "tasks": tasks,
+        "frame": {"w": width, "h": height},
+        "cache_hit": False,
+        "enhanced": enhanced,
+    }
+
     objects: list[dict] = []
+    events: list[dict] = []
+    depth_grid: list[list[float]] = []
+    depth_engine = "disabled"
+
     if "objects" in tasks or "describe" in tasks:
         start = time.perf_counter()
         try:
-            objects = detect_objects(image)
+            objects = detect_objects(image, live=live)
+            if live:
+                objects, events = TRACKER.update(objects)
         except ModelUnavailable as exc:
             if tasks == ["objects"]:
                 raise
             warnings.append(str(exc))
         timings["objects"] = _ms(start)
 
-    # OCR and the VLM are independent and are the two slow stages, so they run in parallel.
-    def run_text():
-        started = time.perf_counter()
-        try:
-            return read_text(image), None, _ms(started)
-        except ModelUnavailable as exc:
-            return [], str(exc), _ms(started)
+        dstart = time.perf_counter()
+        depth_grid, depth_engine = compute_depth_grid(raw_image, objects)
+        timings["depth"] = _ms(dstart)
 
-    def run_vlm():
-        started = time.perf_counter()
-        vlm = SLOTS["vlm"]
-        if vlm.state == "loading":
-            return "", "The scene model is still loading, so this summary is built from detections.", _ms(started)
-        if vlm.state != "ready":
-            return "", None, _ms(started)
-        try:
-            return describe_with_vlm(image), None, _ms(started)
-        except Exception as exc:  # never fail the scan because of the description
-            print(f"[pipeline] VLM failed: {type(exc).__name__}: {exc}")
-            return "", None, _ms(started)
+        yield {
+            "event": "objects",
+            "scan_id": scan_id,
+            "objects": objects,
+            "depth_grid": depth_grid,
+            "depth_engine": depth_engine,
+            "events": events,
+            "processing_ms": dict(timings),
+        }
 
-    futures = {}
-    if "text" in tasks:
-        futures["text"] = _POOL.submit(run_text)
-    if "describe" in tasks:
-        futures["describe"] = _POOL.submit(run_vlm)
-
+    # Sequential OCR -> grounded VLM eliminates PyTorch CPU thread thrashing and gives the
+    # VLM verified text lines (RapidOCR finishes in ~150-400 ms on CPU, and empty scenes are gated).
     text: list[dict] = []
-    if "text" in futures:
-        text, warning, timings["text"] = futures["text"].result()
-        if warning:
-            warnings.append(warning)
+    ocr_skipped = False
+    ocr_engine = ""
+    if "text" in tasks:
+        start = time.perf_counter()
+        try:
+            text, ocr_skipped, ocr_engine = read_text(image, force=(tasks == ["text"]))
+        except ModelUnavailable as exc:
+            warnings.append(str(exc))
+        timings["text"] = _ms(start)
+        yield {
+            "event": "text",
+            "scan_id": scan_id,
+            "text": text,
+            "ocr_skipped": ocr_skipped,
+            "ocr_engine": ocr_engine,
+            "processing_ms": dict(timings),
+        }
 
     description, source, model_label = "", "none", None
-    if "describe" in futures:
-        description, warning, timings["describe"] = futures["describe"].result()
-        if warning:
-            warnings.append(warning)
+    if "describe" in tasks:
+        start = time.perf_counter()
+        vlm = SLOTS["vlm"]
+        if vlm.state == "loading":
+            warnings.append("The scene model is still loading, so this summary is built from detections.")
+        elif vlm.state == "ready":
+            try:
+                description = describe_with_vlm(raw_image, objects=objects, text_lines=text, question=question)
+            except Exception as exc:
+                print(f"[pipeline] VLM failed: {type(exc).__name__}: {exc}")
+        timings["describe"] = _ms(start)
         if description:
-            source, model_label = "vlm", SLOTS["vlm"].label
+            source, model_label = "vlm", vlm.label
+        elif question:
+            description = spatial.template_description(objects) or "I could not answer that yet because the description model is not ready."
+            source = "template"
         else:
-            description = template_description(objects)
+            description = spatial.template_description(objects)
             source = "template" if description else "none"
-        warnings.extend(image_quality(image))
 
     timings["total"] = _ms(total_start)
-    return {
-        "scan_id": uuid.uuid4().hex[:12],
+    result = {
+        "scan_id": scan_id,
         "tasks": tasks,
         "objects": objects,
+        "events": events,
         "text": text,
+        "ocr_skipped": ocr_skipped,
+        "ocr_engine": ocr_engine,
+        "depth_grid": depth_grid,
+        "depth_engine": depth_engine,
         "description": description,
         "description_source": source,
         "description_model": model_label,
+        "question": question,
+        "enhanced": enhanced,
+        "cache_hit": False,
         "frame": {"w": width, "h": height},
         "processing_ms": timings,
         "warnings": warnings,
     }
+    if not live:
+        CACHE.put(dhash, ckey, result)
+    yield {"event": "final", **result}
+
+
+def analyze_image(data_url, tasks=None, *, live: bool = False, question: Optional[str] = None, bypass_cache: bool = False) -> dict:
+    final = None
+    for event in analyze_stream(data_url, tasks, live=live, question=question, bypass_cache=bypass_cache):
+        if event.get("event") == "final":
+            final = {k: v for k, v in event.items() if k != "event"}
+    if final is None:
+        raise ModelUnavailable("No result was produced.")
+    return final

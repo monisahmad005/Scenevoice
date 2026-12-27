@@ -1,27 +1,37 @@
 "use client";
 
 // Non-speech feedback: short "earcons" (Web Audio tones) and vibration.
-// They confirm an action instantly, before the slower spoken result arrives.
+// Distinct patterns confirm capture, wake word, hand gestures, hazards, and errors immediately.
 
 let context = null;
 
-function tone(frequencies, { duration = 0.1, type = "sine", gap = 0.08, volume = 0.07 } = {}) {
+export function getAudioContext() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
+    if (!AudioCtx) return null;
     context ??= new AudioCtx();
-    if (context.state === "suspended") context.resume();
-    const start = context.currentTime;
+    if (context.state === "suspended") context.resume().catch(() => {});
+    return context;
+  } catch {
+    return null;
+  }
+}
+
+function tone(frequencies, { duration = 0.1, type = "sine", gap = 0.08, volume = 0.07 } = {}) {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const start = ctx.currentTime;
     frequencies.forEach((frequency, index) => {
-      const oscillator = context.createOscillator();
-      const gain = context.createGain();
+      const oscillator = ctx.createOscillator();
+      const gain = ctx.createGain();
       const at = start + index * gap;
       oscillator.type = type;
       oscillator.frequency.value = frequency;
       gain.gain.setValueAtTime(0.0001, at);
       gain.gain.exponentialRampToValueAtTime(volume, at + 0.012);
       gain.gain.exponentialRampToValueAtTime(0.0001, at + duration);
-      oscillator.connect(gain).connect(context.destination);
+      oscillator.connect(gain).connect(ctx.destination);
       oscillator.start(at);
       oscillator.stop(at + duration + 0.03);
     });
@@ -36,9 +46,21 @@ const PATTERNS = {
   change: () => tone([987.77], { duration: 0.08, type: "triangle", volume: 0.05 }),
   error: () => tone([329.63, 246.94], { duration: 0.2, gap: 0.14 }),
   toggle: () => tone([880], { duration: 0.05, type: "triangle", volume: 0.05 }),
+  wake: () => tone([587.33, 880, 1174.66], { duration: 0.09, gap: 0.06, type: "sine", volume: 0.08 }),
+  gesture: () => tone([659.25, 987.77], { duration: 0.08, gap: 0.055, type: "triangle", volume: 0.065 }),
+  hazard: () => tone([440, 440, 587.33], { duration: 0.09, gap: 0.11, type: "sawtooth", volume: 0.045 }),
 };
 
-const VIBRATIONS = { capture: 15, success: [20, 60, 20], error: [80, 50, 80], change: 25, toggle: 10 };
+const VIBRATIONS = {
+  capture: 15,
+  success: [20, 60, 20],
+  error: [80, 50, 80],
+  change: 25,
+  toggle: 10,
+  wake: [25, 35, 45],
+  gesture: [18, 25, 18],
+  hazard: [100, 40, 100, 40, 100],
+};
 
 export function cue(kind, settings) {
   if (typeof window === "undefined") return;

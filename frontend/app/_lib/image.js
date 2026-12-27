@@ -1,9 +1,12 @@
 "use client";
 
-// Frame capture helpers. Frames are downscaled before upload: the models run at
-// <= 1024 px anyway, and a smaller JPEG keeps the round trip fast on CPU-only machines.
+// Frame capture helpers.
+// - Full scans capture up to 1024 px for accurate OCR and VLM detail.
+// - Live mode captures a compact 512 px frame at 0.72 JPEG quality, cutting encode + transfer
+//   + OpenCV decode latency drastically for smooth real-time hazard tracking.
 
 const MAX_SIDE = 1024;
+const LIVE_SIDE = 512;
 const THUMB_SIDE = 160;
 
 function drawScaled(source, width, height, maxSide, quality) {
@@ -20,19 +23,26 @@ function drawScaled(source, width, height, maxSide, quality) {
   return { url: canvas.toDataURL("image/jpeg", quality), w, h };
 }
 
-/** Grab the current video frame. Returns { image, frame, thumb } or null. */
+/** Grab the current video frame for a full scan (objects + depth + OCR + VLM). */
 export function captureVideo(video) {
   if (!video || !video.videoWidth) return null;
-  const full = drawScaled(video, video.videoWidth, video.videoHeight, MAX_SIDE, 0.86);
-  const thumb = drawScaled(video, video.videoWidth, video.videoHeight, THUMB_SIDE, 0.7);
+  const full = drawScaled(video, video.videoWidth, video.videoHeight, MAX_SIDE, 0.85);
+  const thumb = drawScaled(video, video.videoWidth, video.videoHeight, THUMB_SIDE, 0.68);
   return { image: full.url, frame: { w: full.w, h: full.h }, thumb: thumb.url };
+}
+
+/** Grab a compact video frame tuned for fast live tracking and Find mode. */
+export function captureVideoFast(video) {
+  if (!video || !video.videoWidth) return null;
+  const fast = drawScaled(video, video.videoWidth, video.videoHeight, LIVE_SIDE, 0.72);
+  return { image: fast.url, frame: { w: fast.w, h: fast.h }, thumb: null };
 }
 
 /** Capture a loaded <img>. */
 export function captureImage(img) {
   if (!img || !img.complete || !img.naturalWidth) return null;
-  const full = drawScaled(img, img.naturalWidth, img.naturalHeight, MAX_SIDE, 0.88);
-  const thumb = drawScaled(img, img.naturalWidth, img.naturalHeight, THUMB_SIDE, 0.7);
+  const full = drawScaled(img, img.naturalWidth, img.naturalHeight, MAX_SIDE, 0.86);
+  const thumb = drawScaled(img, img.naturalWidth, img.naturalHeight, THUMB_SIDE, 0.68);
   return { image: full.url, frame: { w: full.w, h: full.h }, thumb: thumb.url };
 }
 

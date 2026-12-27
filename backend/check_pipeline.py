@@ -25,16 +25,18 @@ def main() -> int:
         print(__doc__)
         return 1
     started = time.perf_counter()
-    for slot in models.SLOTS.values():
-        slot.load()
+    for key in ("detector", "depth", "ocr", "vlm"):
+        models.SLOTS[key].load()
     print(f"models loaded in {time.perf_counter() - started:.1f} s")
     print(json.dumps(models.status(), indent=2))
     for name in sys.argv[1:]:
         path = Path(name)
         result = pipeline.analyze_image(to_data_url(path))
         print(f"\n=== {path.name} ===")
-        print("description:", result["description"], f"({result['description_source']})")
-        print("objects:", [(o["label"], o["confidence"]) for o in result["objects"]])
+        print("description:", result["description"], f"({result['description_source']}, model={result['description_model']})")
+        print("enhanced:", result["enhanced"], "cache_hit:", result["cache_hit"])
+        print("depth_engine:", result["depth_engine"], "ocr_engine:", result["ocr_engine"], "ocr_skipped:", result["ocr_skipped"])
+        print("objects:", [(o["label"], o["confidence"], o["position"]["distance_m"], o["position"]["clock"]) for o in result["objects"]])
         print("text:", [t["value"] for t in result["text"]])
         print("warnings:", result["warnings"])
         print("timings ms:", result["processing_ms"])

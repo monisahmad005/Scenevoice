@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Camera, CameraOff, ImagePlus, Images, Loader2, RefreshCw, SwitchCamera, Upload, Video } from "lucide-react";
-import { BOX_COLORS } from "../_lib/narration";
+import { Camera, CameraOff, Hand, ImagePlus, Images, Layers, Loader2, RefreshCw, SwitchCamera, Upload, Video } from "lucide-react";
+import CgHudCanvas from "./CgHudCanvas";
 import { GhostButton, IconButton, PrimaryButton, Segmented, cx } from "./ui";
 
 export const SAMPLES = [
@@ -19,6 +19,13 @@ const SOURCE_OPTIONS = [
   { value: "sample", label: "Samples", icon: Images },
 ];
 
+const HUD_OPTIONS = [
+  { value: "all", label: "All" },
+  { value: "boxes", label: "Boxes" },
+  { value: "depth", label: "Depth" },
+  { value: "off", label: "Off" },
+];
+
 function Corners() {
   const base = "pointer-events-none absolute h-7 w-7 border-accent";
   return (
@@ -28,66 +35,6 @@ function Corners() {
       <span aria-hidden="true" className={cx(base, "bottom-3 left-3 rounded-bl-xl border-b-[3px] border-l-[3px]")} />
       <span aria-hidden="true" className={cx(base, "bottom-3 right-3 rounded-br-xl border-b-[3px] border-r-[3px]")} />
     </>
-  );
-}
-
-function Overlay({ overlay, highlight }) {
-  const { frame, objects = [], text = [] } = overlay;
-  const longest = Math.max(frame.w, frame.h);
-  const stroke = Math.max(2, longest / 260);
-  const font = Math.max(14, longest / 32);
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox={`0 0 ${frame.w} ${frame.h}`}
-      preserveAspectRatio="xMidYMid meet"
-      className="pointer-events-none absolute inset-0 h-full w-full"
-    >
-      {text.map((item, index) => {
-        const [x, y, w, h] = item.box;
-        return (
-          <g key={`t${index}`}>
-            <rect x={x} y={y} width={w} height={h} rx={stroke} fill="rgb(255 199 106 / 0.14)" stroke="#000" strokeOpacity="0.55" strokeWidth={stroke * 2.2} />
-            <rect x={x} y={y} width={w} height={h} rx={stroke} fill="none" stroke="#FFC76A" strokeWidth={stroke} strokeDasharray={`${stroke * 3} ${stroke * 2}`} />
-          </g>
-        );
-      })}
-      {objects.map((object, index) => {
-        const [x, y, w, h] = object.box;
-        const color = BOX_COLORS[index % BOX_COLORS.length];
-        const label = `${object.label} ${Math.round(object.confidence * 100)}%`;
-        const chipW = label.length * font * 0.56 + font * 0.9;
-        const chipH = font * 1.5;
-        const chipY = y - chipH - stroke < 0 ? y + stroke : y - chipH - stroke / 2;
-        const dimmed = highlight !== null && highlight !== index;
-        return (
-          <g key={`o${index}`} opacity={dimmed ? 0.25 : 1} style={{ transition: "opacity 160ms" }}>
-            <rect x={x} y={y} width={w} height={h} rx={stroke * 2} fill="none" stroke="#000" strokeOpacity="0.55" strokeWidth={stroke * 2.4} />
-            <rect
-              x={x}
-              y={y}
-              width={w}
-              height={h}
-              rx={stroke * 2}
-              fill={highlight === index ? `${color}22` : "none"}
-              stroke={color}
-              strokeWidth={highlight === index ? stroke * 1.6 : stroke}
-            />
-            <rect x={x - stroke / 2} y={chipY} width={chipW} height={chipH} rx={chipH / 3} fill={color} />
-            <text
-              x={x - stroke / 2 + font * 0.45}
-              y={chipY + chipH * 0.7}
-              fontSize={font}
-              fontWeight="700"
-              fill="#0b1324"
-              fontFamily="var(--font-sans), sans-serif"
-            >
-              {label}
-            </text>
-          </g>
-        );
-      })}
-    </svg>
   );
 }
 
@@ -103,8 +50,13 @@ export default function Viewfinder({
   frozen,
   onBackToLive,
   overlay,
-  showBoxes,
+  hudMode,
+  onHudModeChange,
   highlight,
+  findTarget,
+  gestureState,
+  gestureStatus,
+  touchHandlers,
   busy,
   live,
   sampleId,
@@ -120,7 +72,8 @@ export default function Viewfinder({
 
   const chip = (() => {
     if (frozen) return { text: source === "camera" ? "Captured frame" : "Earlier scan", tone: "bg-iris text-[#0b1324]" };
-    if (source === "camera" && live) return { text: "Live mode", tone: "bg-danger text-danger-ink", dot: true };
+    if (findTarget) return { text: `Finding: ${findTarget}`, tone: "bg-amber text-[#1f1300]", dot: true };
+    if (source === "camera" && live) return { text: "Live tracking", tone: "bg-danger text-danger-ink", dot: true };
     if (source === "camera" && camera.state === "ready") return { text: "Camera on", tone: "bg-black/70 text-white", dot: true };
     if (still?.name) return { text: still.name, tone: "bg-black/70 text-white" };
     return null;
@@ -129,9 +82,9 @@ export default function Viewfinder({
   return (
     <section aria-labelledby="viewfinder-title" className="card flex flex-col gap-3 p-3 sm:p-4">
       <h2 id="viewfinder-title" className="sr-only">
-        Image source and preview
+        Image source, graphics overlay and preview
       </h2>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Segmented label="Image source" value={source} onChange={onSourceChange} options={SOURCE_OPTIONS} size="sm" className="flex-1 sm:flex-none" />
         <div className="ml-auto flex items-center gap-2">
           {source === "camera" && camera.state === "ready" && (
@@ -143,7 +96,7 @@ export default function Viewfinder({
 
       <div
         className={cx(
-          "relative aspect-[4/3] w-full overflow-hidden rounded-2xl bg-black sm:aspect-video",
+          "relative aspect-[4/3] w-full touch-pan-y select-none overflow-hidden rounded-2xl bg-black sm:aspect-video",
           dragging && "ring-4 ring-accent"
         )}
         onDragOver={(event) => {
@@ -156,13 +109,14 @@ export default function Viewfinder({
           setDragging(false);
           if (event.dataTransfer.files?.length) onFiles(event.dataTransfer.files);
         }}
+        {...(touchHandlers || {})}
       >
         <video
           ref={videoRef}
           autoPlay
           playsInline
           muted
-          aria-label="Live camera preview"
+          aria-label="Live camera preview. Double-tap to describe, swipe right to read text, swipe down to stop voice."
           className={cx("absolute inset-0 h-full w-full object-contain", !showVideo && "invisible")}
         />
         {displayUrl && (
@@ -176,7 +130,13 @@ export default function Viewfinder({
           />
         )}
 
-        {showBoxes && overlay?.frame && <Overlay overlay={overlay} highlight={highlight} />}
+        <CgHudCanvas
+          overlay={overlay}
+          hudMode={hudMode}
+          highlight={highlight}
+          findTarget={findTarget}
+          gestureState={gestureState}
+        />
         <Corners />
 
         {busy && (
@@ -185,12 +145,29 @@ export default function Viewfinder({
           </div>
         )}
 
-        {chip && (
-          <span className={cx("absolute left-4 top-4 inline-flex max-w-[70%] items-center gap-2 truncate rounded-full px-3 py-1 text-sm font-bold", chip.tone)}>
-            {chip.dot && <span aria-hidden="true" className="h-2 w-2 rounded-full bg-current motion-safe:animate-pulse" />}
-            {chip.text}
-          </span>
-        )}
+        <div className="pointer-events-none absolute left-4 right-4 top-4 flex items-center justify-between gap-2">
+          {chip && (
+            <span className={cx("inline-flex max-w-[65%] items-center gap-2 truncate rounded-full px-3 py-1 text-sm font-bold", chip.tone)}>
+              {chip.dot && <span aria-hidden="true" className="h-2 w-2 rounded-full bg-current motion-safe:animate-pulse" />}
+              {chip.text}
+            </span>
+          )}
+          {gestureStatus && gestureStatus !== "off" && (
+            <span
+              className={cx(
+                "ml-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold",
+                gestureStatus === "ready"
+                  ? "bg-ok/90 text-[#04210f]"
+                  : gestureStatus === "loading"
+                    ? "bg-black/75 text-white"
+                    : "bg-danger text-danger-ink"
+              )}
+            >
+              <Hand aria-hidden="true" className="h-3.5 w-3.5" />
+              {gestureStatus === "ready" ? "Gestures on" : gestureStatus === "loading" ? "Loading gestures…" : "Gesture error"}
+            </span>
+          )}
+        </div>
 
         {source === "camera" && camera.state === "starting" && (
           <div className="absolute inset-0 grid place-items-center text-white">
@@ -249,6 +226,22 @@ export default function Viewfinder({
             <span className="max-w-xs text-sm text-white/75">Drop an image here, paste one with Ctrl+V, or press U to browse.</span>
           </button>
         )}
+      </div>
+
+      {/* Computer Graphics HUD Layer Switcher */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl bg-surface-2 px-3 py-2">
+        <span className="flex items-center gap-2 text-sm font-semibold text-fg-2">
+          <Layers aria-hidden="true" className="h-4 w-4 text-accent" />
+          HUD overlay
+        </span>
+        <Segmented
+          label="Computer graphics overlay mode"
+          value={hudMode}
+          onChange={onHudModeChange}
+          options={HUD_OPTIONS}
+          size="sm"
+          className="ml-auto min-w-[14rem] flex-1 sm:flex-none"
+        />
       </div>
 
       {frozen && (

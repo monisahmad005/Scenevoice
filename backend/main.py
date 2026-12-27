@@ -1,29 +1,38 @@
-"""SceneVoice backend.
+"""SceneVoice backend v3.
 
 Run from the backend folder:
     .venv\\Scripts\\activate
     uvicorn main:app --port 8000
 
 Endpoints
-    GET  /health    service + per-model status (used by the UI status indicators)
-    POST /analyze   {image: data-URL, tasks?: ["objects","text","describe"]}
-    POST /feedback  {scan_id, helpful}  usability rating from the UI
-    GET  /stats     response-time and feedback summary for the evaluation
+    GET  /health          service + per-model engine status + cache stats
+    POST /analyze         {image, tasks?, live?, question?} one-shot analysis
+    POST /analyze/stream  NDJSON progressive stream (meta -> objects -> text -> final)
+    POST /ask             {image, question, objects?, text?} grounded Visual Q&A
+    POST /tracker/reset   clear live-mode IoU tracker state
+    POST /transcribe      optional offline STT via faster-whisper (multipart audio file)
+    POST /feedback        {scan_id, helpful, comment?} usability rating from the UI
+    GET  /stats           response-time, cache hit rate, OCR gate, and feedback summary
+    GET  /stats/export    CSV export of scans for HCI evaluation reports
 """
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import statistics
+import tempfile
 import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 import config
@@ -41,14 +50,14 @@ _log_lock = threading.Lock()
 async def lifespan(app: FastAPI):
     config.LOG_DIR.mkdir(parents=True, exist_ok=True)
     if config.USE_MOCK:
-        print("[startup] mock mode: returning canned scenes")
+        print("[startup] mock mode: returning enriched canned scenes")
     elif config.PRELOAD_MODELS:
-        print("[startup] loading models in the background (detector -> OCR -> VLM)")
+        print("[startup] loading models in the background (detector -> depth -> OCR -> VLM)")
         models.preload_in_background()
     yield
 
 
-app = FastAPI(title="SceneVoice backend", version="2.0", lifespan=lifespan)
+app = FastAPI(title="SceneVoice backend", version="3.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -62,6 +71,14 @@ app.add_middleware(
 class AnalyzeRequest(BaseModel):
     image: Optional[str] = Field(None, description="JPEG/PNG data URL from the browser")
     tasks: Optional[list[Literal["objects", "text", "describe"]]] = None
+    live: bool = False
+    question: Optional[str] = Field(None, max_length=240)
+    bypass_cache: bool = False
+
+
+class AskRequest(BaseModel):
+    image: str = Field(..., description="JPEG/PNG data URL from the browser")
+    question: str = Field(..., min_length=2, max_length=240)
 
 
 class FeedbackRequest(BaseModel):
@@ -73,6 +90,7 @@ class FeedbackRequest(BaseModel):
 def _append_log(name: str, record: dict) -> None:
     record = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **record}
     with _log_lock:
+        config.LOG_DIR.mkdir(parents=True, exist_ok=True)
         with open(config.LOG_DIR / name, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
 
@@ -91,6 +109,27 @@ def _read_log(name: str) -> list[dict]:
     return rows
 
 
+def _log_scan(result: dict) -> None:
+    if result.get("tasks") == ["objects"]:  # live-mode polling is not logged
+        return
+    _append_log(
+        "scans.jsonl",
+        {
+            "scan_id": result["scan_id"],
+            "tasks": result.get("tasks"),
+            "objects": [o["label"] for o in result.get("objects", [])],
+            "text_lines": len(result.get("text", [])),
+            "ocr_skipped": bool(result.get("ocr_skipped")),
+            "ocr_engine": result.get("ocr_engine", ""),
+            "depth_engine": result.get("depth_engine", ""),
+            "cache_hit": bool(result.get("cache_hit")),
+            "enhanced": bool(result.get("enhanced")),
+            "description_source": result.get("description_source"),
+            "processing_ms": result.get("processing_ms", {}),
+        },
+    )
+
+
 def _memory_mb() -> Optional[int]:
     try:
         import psutil
@@ -102,42 +141,148 @@ def _memory_mb() -> Optional[int]:
 
 @app.get("/")
 def root():
-    return {"service": "SceneVoice backend", "docs": "/docs", "health": "/health", "stats": "/stats"}
+    return {
+        "service": "SceneVoice backend",
+        "version": "3.0",
+        "docs": "/docs",
+        "health": "/health",
+        "stats": "/stats",
+        "stream": "/analyze/stream",
+    }
 
 
 @app.get("/health")
 def health():
-    base = {"status": "ok", "uptime_s": int(time.time() - STARTED), "device": "cpu", "memory_mb": _memory_mb()}
+    base = {
+        "status": "ok",
+        "version": "3.0",
+        "uptime_s": int(time.time() - STARTED),
+        "device": "cpu",
+        "memory_mb": _memory_mb(),
+    }
     if config.USE_MOCK:
-        return {**base, "mode": "mock", "models": mock.model_status()}
-    return {**base, "mode": "pipeline", "models": models.status()}
+        return {**base, "mode": "mock", "models": mock.model_status(), "cache": {"hits": 0, "misses": 0, "hit_rate_pct": 0}}
+    return {**base, "mode": "pipeline", "models": models.status(), "cache": pipeline.cache_stats()}
 
 
 @app.post("/analyze")
 def analyze(request: Optional[AnalyzeRequest] = None):
     request = request or AnalyzeRequest()
     if config.USE_MOCK:
-        result = mock.next_scene()
+        result = mock.next_scene(live=request.live, question=request.question)
     else:
         try:
-            result = pipeline.analyze_image(request.image, request.tasks)
+            result = pipeline.analyze_image(
+                request.image,
+                request.tasks,
+                live=request.live,
+                question=request.question,
+                bypass_cache=request.bypass_cache,
+            )
         except pipeline.ImageError as error:
             raise HTTPException(status_code=400, detail=str(error))
         except pipeline.ModelUnavailable as error:
             raise HTTPException(status_code=503, detail=f"{error} Please try again in a few seconds.")
-    if result.get("tasks") != ["objects"]:  # live-mode polling is not logged
-        _append_log(
-            "scans.jsonl",
-            {
-                "scan_id": result["scan_id"],
-                "tasks": result.get("tasks"),
-                "objects": [o["label"] for o in result["objects"]],
-                "text_lines": len(result["text"]),
-                "description_source": result["description_source"],
-                "processing_ms": result["processing_ms"],
-            },
-        )
+    _log_scan(result)
     return result
+
+
+@app.post("/analyze/stream")
+def analyze_stream(request: AnalyzeRequest):
+    def generate():
+        try:
+            iterator = (
+                mock.stream_scene(live=request.live, question=request.question)
+                if config.USE_MOCK
+                else pipeline.analyze_stream(
+                    request.image,
+                    request.tasks,
+                    live=request.live,
+                    question=request.question,
+                    bypass_cache=request.bypass_cache,
+                )
+            )
+            for payload in iterator:
+                if payload.get("event") == "final":
+                    _log_scan(payload)
+                yield json.dumps(payload, separators=(",", ":")) + "\n"
+        except Exception as error:
+            status_code = 400 if (not config.USE_MOCK and isinstance(error, pipeline.ImageError)) else 503
+            yield json.dumps({"event": "error", "status": status_code, "detail": str(error)}) + "\n"
+
+    return StreamingResponse(
+        generate(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/ask")
+def ask(request: AskRequest):
+    if config.USE_MOCK:
+        return mock.next_scene(question=request.question)
+    try:
+        result = pipeline.analyze_image(request.image, ["objects", "text", "describe"], question=request.question)
+    except pipeline.ImageError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except pipeline.ModelUnavailable as error:
+        raise HTTPException(status_code=503, detail=f"{error} Please try again in a few seconds.")
+    _log_scan(result)
+    return result
+
+
+@app.post("/tracker/reset")
+def tracker_reset():
+    if config.USE_MOCK:
+        mock.reset_tracker()
+    else:
+        pipeline.reset_tracker()
+    return {"ok": True}
+
+
+@app.post("/transcribe")
+async def transcribe(request: Request):
+    """Optional offline STT endpoint powered by faster-whisper (tiny.en INT8).
+
+    Accepts raw audio bytes (e.g. audio/webm, audio/wav, audio/ogg) so no extra
+    python-multipart dependency is required at server startup.
+    """
+    if config.USE_MOCK:
+        return {"text": "describe", "engine": "mock"}
+    if not config.STT_ENABLED:
+        raise HTTPException(status_code=503, detail="Offline speech-to-text is disabled in config.")
+    slot = models.SLOTS.get("stt")
+    model = slot.get(wait_s=45) if slot else None
+    if model is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Offline STT (faster-whisper) is not installed. Use Chrome/Edge Web Speech or install faster-whisper.",
+        )
+    data = await request.body()
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty audio upload.")
+    ctype = (request.headers.get("content-type") or "").lower()
+    suffix = ".wav" if "wav" in ctype else ".ogg" if "ogg" in ctype else ".mp3" if "mpeg" in ctype or "mp3" in ctype else ".webm"
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as handle:
+            handle.write(data)
+            tmp_path = handle.name
+        started = time.perf_counter()
+        with slot.run_lock:
+            segments, _ = model.transcribe(tmp_path, beam_size=1, vad_filter=True, language="en")
+            transcript = " ".join(seg.text.strip() for seg in segments).strip()
+        return {
+            "text": transcript,
+            "engine": slot.engine,
+            "processing_ms": int((time.perf_counter() - started) * 1000),
+        }
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 @app.post("/feedback")
@@ -161,14 +306,21 @@ def stats():
     for row in _read_log("feedback.jsonl"):
         ratings[row.get("scan_id")] = bool(row.get("helpful"))  # last rating per scan wins
     stages = {}
-    for stage in ("objects", "text", "describe", "total"):
+    for stage in ("decode", "objects", "depth", "text", "describe", "total"):
         stages[stage] = _summary([s["processing_ms"][stage] for s in scans if stage in s.get("processing_ms", {})])
     sources: dict[str, int] = {}
     for s in scans:
         sources[s.get("description_source", "none")] = sources.get(s.get("description_source", "none"), 0) + 1
+    cache_hits = sum(1 for s in scans if s.get("cache_hit"))
+    ocr_skipped = sum(1 for s in scans if s.get("ocr_skipped"))
+    enhanced = sum(1 for s in scans if s.get("enhanced"))
     helpful = sum(ratings.values())
     return {
         "scans": len(scans),
+        "cache_hits": cache_hits,
+        "cache_hit_rate": round(cache_hits / len(scans), 3) if scans else 0.0,
+        "ocr_skipped": ocr_skipped,
+        "low_light_enhanced": enhanced,
         "processing_ms": stages,
         "description_sources": sources,
         "feedback": {
@@ -177,3 +329,61 @@ def stats():
             "helpful_rate": round(helpful / len(ratings), 3) if ratings else None,
         },
     }
+
+
+@app.get("/stats/export")
+def stats_export():
+    scans = _read_log("scans.jsonl")
+    ratings = {row.get("scan_id"): bool(row.get("helpful")) for row in _read_log("feedback.jsonl")}
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "ts",
+            "scan_id",
+            "decode_ms",
+            "objects_ms",
+            "depth_ms",
+            "text_ms",
+            "describe_ms",
+            "total_ms",
+            "object_count",
+            "text_lines",
+            "ocr_skipped",
+            "ocr_engine",
+            "depth_engine",
+            "cache_hit",
+            "enhanced",
+            "description_source",
+            "helpful",
+        ]
+    )
+    for row in scans:
+        pm = row.get("processing_ms", {})
+        writer.writerow(
+            [
+                row.get("ts", ""),
+                row.get("scan_id", ""),
+                pm.get("decode", ""),
+                pm.get("objects", ""),
+                pm.get("depth", ""),
+                pm.get("text", ""),
+                pm.get("describe", ""),
+                pm.get("total", ""),
+                len(row.get("objects", [])),
+                row.get("text_lines", 0),
+                row.get("ocr_skipped", False),
+                row.get("ocr_engine", ""),
+                row.get("depth_engine", ""),
+                row.get("cache_hit", False),
+                row.get("enhanced", False),
+                row.get("description_source", ""),
+                ratings.get(row.get("scan_id"), ""),
+            ]
+        )
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="scenevoice-evaluation.csv"'},
+    )

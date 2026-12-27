@@ -1,6 +1,28 @@
 "use client";
 
-import { AudioLines, ListCollapse, ListTree, Loader2, Mic, MicOff, Pause, Play, Radio, RotateCcw, ScanEye, ScanText, Square } from "lucide-react";
+import { useState } from "react";
+import {
+  AudioLines,
+  Ear,
+  Hand,
+  ListCollapse,
+  ListTree,
+  Loader2,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Pause,
+  Play,
+  Radar,
+  Radio,
+  RotateCcw,
+  ScanEye,
+  ScanText,
+  Search,
+  Send,
+  Square,
+  X,
+} from "lucide-react";
 import { Segmented, ToolButton, cx } from "./ui";
 
 function DescribeButton({ busy, busyLabel, onDescribe, compact }) {
@@ -12,7 +34,7 @@ function DescribeButton({ busy, busyLabel, onDescribe, compact }) {
       aria-describedby="describe-hint"
       className={cx(
         "group relative flex w-full items-center gap-4 overflow-hidden rounded-[1.375rem] text-left font-bold transition-[background-color,transform] active:scale-[0.99]",
-        compact ? "min-h-16 px-4" : "min-h-[5.5rem] px-5 sm:px-6",
+        compact ? "min-h-16 px-4" : "min-h-[5.25rem] px-5 sm:px-6",
         busy ? "cursor-progress bg-surface-3 text-fg" : "bg-accent text-accent-ink hover:bg-accent-hover"
       )}
     >
@@ -35,7 +57,7 @@ function DescribeButton({ busy, busyLabel, onDescribe, compact }) {
         </span>
         {!compact && (
           <span id="describe-hint" className={cx("mt-0.5 block text-sm font-semibold", busy ? "text-fg-3" : "opacity-75")}>
-            {busy ? "Hold the camera steady" : "Objects, text and a spoken summary"}
+            {busy ? "Streaming results as each stage finishes" : "Instant objects, depth, text & grounded summary"}
           </span>
         )}
       </span>
@@ -65,14 +87,54 @@ export default function ControlDock(props) {
     listening,
     onVoice,
     voiceSupported,
+    wakeState,
+    wakeEnabled,
+    onToggleWake,
+    gesturesEnabled,
+    onToggleGestures,
+    onSweep,
+    findTarget,
+    onClearFind,
+    onAsk,
     verbosity,
     onVerbosity,
   } = props;
+
+  const [question, setQuestion] = useState("");
+  const submitQuestion = (event) => {
+    event.preventDefault();
+    const trimmed = question.trim();
+    if (!trimmed) return;
+    onAsk?.(trimmed);
+    setQuestion("");
+  };
+
+  const wakeLabel =
+    wakeState === "awake"
+      ? "Listening…"
+      : wakeEnabled
+        ? "Wake: on"
+        : "Wake word";
 
   return (
     <>
       <section id="main" aria-label="Controls" className="card flex scroll-mt-4 flex-col gap-3 p-3 sm:p-4">
         <DescribeButton busy={busy} busyLabel={busyLabel} onDescribe={onDescribe} />
+
+        {/* Active Find Object beacon banner */}
+        {findTarget && (
+          <div className="flex items-center gap-3 rounded-2xl border border-amber bg-amber-soft px-4 py-2.5 text-sm font-bold text-fg">
+            <Search aria-hidden="true" className="h-4 w-4 shrink-0 text-amber" />
+            <span className="min-w-0 flex-1">Finding “{findTarget}” with 3D spatial sonar…</span>
+            <button
+              type="button"
+              onClick={onClearFind}
+              className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-line bg-surface px-3 text-xs font-bold text-fg"
+            >
+              <X aria-hidden="true" className="h-3.5 w-3.5" /> Stop
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
           <ToolButton icon={ScanText} label="Read text" shortcut="R" onClick={onReadText} />
@@ -93,12 +155,12 @@ export default function ControlDock(props) {
             active={live}
             aria-pressed={live}
             disabled={!liveAvailable && !live}
-            title={liveAvailable ? "Announce new objects automatically" : "Live mode needs the camera"}
+            title={liveAvailable ? "Track objects & approaching hazards" : "Live mode needs the camera"}
           />
           {voiceSupported ? (
             <ToolButton
               icon={listening ? MicOff : Mic}
-              label={listening ? "Listening" : "Voice command"}
+              label={listening ? "Listening" : "Voice cmd"}
               shortcut="V"
               onClick={onVoice}
               active={listening}
@@ -107,7 +169,58 @@ export default function ControlDock(props) {
           ) : (
             <ToolButton icon={MicOff} label="Voice unavailable" disabled title="Speech recognition needs Chrome or Edge" />
           )}
+          <ToolButton
+            icon={Ear}
+            label={wakeLabel}
+            shortcut="W"
+            onClick={onToggleWake}
+            active={wakeEnabled}
+            aria-pressed={wakeEnabled}
+            disabled={!voiceSupported && !wakeEnabled}
+            title="Hands-free 'Hey SceneVoice' wake word"
+          />
+          <ToolButton
+            icon={Hand}
+            label={gesturesEnabled ? "Gestures: on" : "Gestures"}
+            shortcut="G"
+            onClick={onToggleGestures}
+            active={gesturesEnabled}
+            aria-pressed={gesturesEnabled}
+            disabled={!liveAvailable && !gesturesEnabled}
+            title="MediaPipe webcam hand gestures"
+          />
+          <ToolButton
+            icon={Radar}
+            label="Audio sweep"
+            shortcut="E"
+            onClick={onSweep}
+            title="3D left-to-right stereo sonar sweep"
+          />
         </div>
+
+        {/* Visual Q&A bar (grounded SmolVLM question answering) */}
+        <form onSubmit={submitQuestion} className="flex items-center gap-2 rounded-2xl border border-line bg-surface-2 p-1.5 pl-3">
+          <MessageSquare aria-hidden="true" className="h-4 w-4 shrink-0 text-iris" />
+          <label htmlFor="vqa-input" className="sr-only">
+            Ask a question about the scene
+          </label>
+          <input
+            id="vqa-input"
+            type="text"
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            placeholder="Ask about the scene (e.g. Is there a door?)"
+            className="min-h-10 min-w-0 flex-1 bg-transparent text-sm font-semibold text-fg placeholder:text-fg-3 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={busy || !question.trim()}
+            aria-label="Send question"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-iris px-3.5 text-sm font-bold text-[#0b1324] transition-opacity disabled:opacity-40"
+          >
+            <Send aria-hidden="true" className="h-4 w-4" /> Ask
+          </button>
+        </form>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl bg-surface-2 px-3 py-2">
           <span id="verbosity-label" className="flex items-center gap-2 text-sm font-semibold text-fg-2">

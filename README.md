@@ -1,68 +1,78 @@
-# SceneVoice
+# SceneVoice v3
 
-Real-time scene understanding and audio description for visually impaired users.
+Real-time multimodal scene understanding, 3D spatial audio, wake-word voice control, and gesture interaction for visually impaired users.
 HCI & Computer Graphics, BSCS-14 C: Nadeem Mushtaq, Muhammad Bilal Tariq, Monis Ahmad.
 
-Point a camera (or choose a photo) and SceneVoice **detects objects** (YOLO11n), **reads printed
-text** (EasyOCR) and **describes the scene** (SmolVLM-256M from Hugging Face), then speaks the
-result with the browser's Web Speech API. Everything runs locally on a CPU-only laptop with
-less than 8 GB of RAM (about 1.6 GB used with all three models loaded).
+Point a camera (or choose a photo) and SceneVoice **detects & tracks objects** (YOLO11n PT/ONNX), **estimates proximity & depth** (multi-cue OpenCV field or Depth Anything V2 ONNX), **reads printed text** (RapidOCR ONNX with EasyOCR fallback + fast blank-scene gate), and **describes the scene or answers follow-up questions** (grounded SmolVLM-256M with optional INT8 quantization). Everything runs locally on a CPU-only laptop.
+
+## What's upgraded in v3
+
+### 1. Speed & low latency
+- **Progressive streaming (`POST /analyze/stream`):** streams `meta → objects + depth → text → description` over NDJSON so the user hears objects and hazards in **~150–250 ms** instead of waiting for OCR + VLM.
+- **No CPU thread thrashing:** runs fast RapidOCR (ONNX, 5–10× faster than EasyOCR) *before* SmolVLM instead of oversubscribing PyTorch threads in parallel.
+- **Fast blank-scene OCR gate:** cheap OpenCV Sobel-X gradient gate (~8 ms) skips OCR when no text candidates exist (bypassed when requesting text explicitly).
+- **Live-mode optimization:** captures compact `512 px` frames (`YOLO_LIVE_IMGSZ=416`) instead of `1024 px` @ `640`.
+- **Perceptual dHash frame cache:** repeated/static frames return in `<10 ms`.
+- **Optional INT8 VLM quantization & ONNX YOLO export:** run `python backend/export_onnx.py` to generate `backend/weights/yolo11n.onnx`.
+
+### 2. Higher accuracy
+- **Per-class confidence thresholds:** higher sensitivity for critical hazards (`car`, `bus`, `truck`, `bicycle`, `person`) and stricter filtering for noisy indoor clutter.
+- **Class-aware pinhole + ground-plane distance & clock-face direction:** reports `"on your left, 1.8 m"` and `"11 o'clock"` instead of raw box-area guesses.
+- **Multi-object IoU tracker:** eliminates single-frame live flicker (2-frame confirmation), smooths distance/confidence, and flags **approaching hazards** immediately.
+- **Low-light CLAHE auto-enhancement:** automatically boosts dark frames before YOLO & OCR.
+- **Grounded VLM prompting & Visual Q&A:** injects verified YOLO objects and OCR text into SmolVLM prompts to curb hallucinations and answer follow-up questions (*"Is there a door?"*).
+- **OCR line cleanup:** strips punctuation noise and deduplicates substring fragments.
+
+### 3. Hands-free Wake Word & Voice Commands
+- **Always-on wake word (`W` key or Settings):** `"Hey SceneVoice"` (with phonetic variants and customizable phrase), supporting both **one-breath commands** (*"Hey SceneVoice, read text"*) and a **6.5 s follow-up window** with chime + haptic confirmation.
+- **Software echo suppression:** ignores self-spoken TTS while still allowing explicit `"stop"` / `"quiet"` barge-in.
+- **Rich intents:** `describe`, `read text`, `find <object>`, `ask <question>`, `what's on my left / right`, `what's closest`, `hazards`, `audio sweep`, `live on / live off`, `gestures on / off`, `show depth / boxes`, `slower / faster`, `brief / detailed`, `repeat`, `pause`, `resume`, `stop`, `help`.
+- **Optional offline STT backend:** `POST /transcribe` supports `faster-whisper` (`tiny.en` INT8) when installed.
+
+### 4. Gesture Input & Computer Graphics Upgrades
+- **MediaPipe webcam hand gestures (`G` key):** 21-point hand skeleton + hold-to-confirm radial ring rendered live on canvas with coarse eyes-free poses:
+  - Open palm (hold) → Stop voice
+  - Closed fist (hold) → Describe scene
+  - Victory (2 fingers) → Read text
+  - Thumbs up → Repeat
+  - Index finger up → Voice command
+  - Thumb down / ILY → Toggle live tracking
+  - Palm swipe right / left → 3D audio sweep / Detail level
+- **Eyes-free touch gestures:** double-tap preview = describe, long-press = voice, swipe right = read text, left = repeat, up = live, down = stop.
+- **3D Binaural HRTF Spatial Audio (`E` key):** Web Audio `PannerNode` places detected objects in stereo 3D space; **Find Object Mode** guides you with a directional beacon ping.
+- **CG HUD Canvas & 2.5D Egocentric Radar:** toggleable **All / Boxes / Depth / Off** overlay with bilinear depth heatmap, tracked distance tags, approach indicators, and polar radar minimap.
 
 ## Run it
 
-**Backend** (first run downloads ~0.6 GB of models, later starts take ~30 s):
+**Backend:**
 
-```powershell
+```bash
 cd backend
 python -m venv .venv
-.venv\Scripts\activate
+# Windows: .venv\Scripts\activate   |   Linux/macOS: source .venv/bin/activate
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements.txt
+# Optional faster YOLO ONNX export:
+python export_onnx.py
 uvicorn main:app --port 8000
 ```
 
-**Frontend**:
+*(Tip: set `USE_MOCK=true` in `backend/.env` to demo the full UI, streaming, depth heatmap, and radar instantly without downloading models.)*
 
-```powershell
+**Frontend:**
+
+```bash
 cd frontend
 npm install
 npm run dev
 ```
 
-Open http://localhost:3000 in Chrome or Edge (needed for voice commands).
+Open http://localhost:3000 in Chrome or Edge (needed for Web Speech wake word & voice commands).
 
-## How it works
+## Evaluation & Tests
 
-| Stage | Model | Typical time (i7-8665U CPU) |
-| --- | --- | --- |
-| Objects | Ultralytics YOLO11n | 0.2 s |
-| Text | EasyOCR (English) | 3–7 s |
-| Description | HuggingFaceTB/SmolVLM-256M-Instruct | 4–7 s |
+- Backend tests: `cd backend && python -m unittest test_spatial.py -v`
+- Frontend intent tests: `cd frontend && node --test app/_lib/intents.test.mjs`
+- Evaluation report export: `GET http://localhost:8000/stats` or click **Export evaluation CSV** (`GET /stats/export`).
 
-Text reading and description run in parallel, so a full scan takes about 7–11 s.
-Models load in the background at startup; the header shows "Warming up" until they are ready.
-If the description model is unavailable, a grounded summary is built from the detections.
-
-## Interaction design
-
-- **Three ways to act:** big touch targets, keyboard shortcuts (Space describe, R read text,
-  A repeat, P pause, S stop, L live mode, O detail level, V voice command, ? help) and voice
-  commands ("describe", "read text", "repeat", "stop", "live on").
-- **Spatial language:** objects are reported as "on your left, close to you" instead of
-  coordinates; the most important information (the gist) is spoken first.
-- **Live mode:** checks the camera every 2–5 s and only speaks when something *new* appears.
-- **Feedback channels:** speech, short sound cues, vibration, an ARIA live region for screen
-  readers, and image-quality tips ("The image is very dark…").
-- **Accessibility settings:** Midnight / Daylight / High-contrast themes, three text sizes,
-  reduce motion, voice and speaking speed, screen-reader mode, Atkinson Hyperlegible typeface.
-- **Error recovery:** every failure (camera blocked, backend offline, model loading) has a
-  plain-language message and a next step.
-
-## Evaluation data
-
-Each scan and each "Was this helpful?" rating is appended to `backend/logs/`.
-`GET http://localhost:8000/stats` summarises response times (mean, median, p95 per stage),
-description sources and the helpful rate, for the evaluation section of the report.
-`python check_pipeline.py photo.jpg` runs the pipeline on files from the command line.
-
-SceneVoice is an information aid, not a mobility aid.
+SceneVoice is an assistive information aid, not a mobility aid.
