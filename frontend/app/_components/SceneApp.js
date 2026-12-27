@@ -2,35 +2,46 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { effectiveRate, getProfile, observe } from "../_lib/adaptive";
-import { analyze, fetchHealth, sendFeedback } from "../_lib/api";
+import { analyze, analyzeStream, fetchHealth, resetTracker, sendFeedback } from "../_lib/api";
 import { cue } from "../_lib/feedback";
-import { captureImage, captureVideo, readImageFile } from "../_lib/image";
-import { composeChange, composeNarration, readTextNarration } from "../_lib/narration";
+import { useHandGestures } from "../_lib/gestures";
+import { captureImage, captureVideo, captureVideoFast, readImageFile } from "../_lib/image";
+import { parseIntent } from "../_lib/intents";
+import {
+  composeChange,
+  composeNarration,
+  composeObjectsGist,
+  composeSpatialQuery,
+  findMatchingObject,
+  position,
+  readTextNarration,
+} from "../_lib/narration";
 import { getSettings, updateSettings, useSettings } from "../_lib/settings";
+import { guidePing, pingObject, spatialSweep } from "../_lib/spatialAudio";
 import { speech, speechSupported, useSpeechState } from "../_lib/speech";
+import { useTouchGestures } from "../_lib/touchGestures";
+import { useWakeWord } from "../_lib/wakeWord";
 import ControlDock from "./ControlDock";
 import { HelpDialog, SettingsDialog, WelcomeDialog } from "./Dialogs";
 import InsightTabs from "./InsightTabs";
 import NarrationCard from "./NarrationCard";
 import PipelineCard from "./PipelineCard";
+import RadarWidget from "./RadarWidget";
 import TopBar from "./TopBar";
 import Viewfinder, { SAMPLES } from "./Viewfinder";
 
 const HELP_SPOKEN =
-  "SceneVoice help. Press Space or D to describe the scene. R reads the text. A repeats the last message. P pauses or resumes. S stops the voice. L turns live mode on or off. O switches between brief and detailed results. V starts a voice command. U chooses a photo. Question mark opens the help on screen.";
+  "SceneVoice help. Press Space or D to describe the scene. R reads text. A repeats. S stops speech. L toggles live tracking. W toggles the Hey SceneVoice wake word. G toggles camera hand gestures. E plays a 3D stereo audio sweep. You can also say commands like find cup, what's on my left, hazards, or ask a question.";
 const WELCOME_SPOKEN =
-  "Welcome to SceneVoice. Point your camera at something, then press Space, or the big Describe scene button. You will hear the objects, any text, and a short summary. Press H at any time to hear the help.";
-const LIVE_RECENT_MS = 8000;
+  "Welcome to SceneVoice. Point your camera and press Space, double-tap the preview, or enable the Hey SceneVoice wake word. Objects and hazards speak immediately in 3D audio while text and summary finish.";
 const MAX_HISTORY = 12;
 
 const noopSubscribe = () => () => {};
 
-/** Speech rate including what the adaptive profile has learned. */
 function voiceRate(settings) {
   return settings.adaptive ? effectiveRate(settings.rate) : settings.rate;
 }
 
-/** Narration preferences learned by the adaptive profile. */
 function learnedPrefs(settings) {
   return settings.adaptive ? getProfile().prefs : {};
 }
@@ -67,8 +78,10 @@ function useHealth() {
         const data = await fetchHealth();
         if (stopped) return;
         setHealth({ ...data, online: true });
-        const settled = Object.values(data.models || {}).every((m) => m.state !== "loading" && m.state !== "idle");
-        timer = setTimeout(poll, settled ? 15000 : 2500);
+        const settled = Object.entries(data.models || {})
+          .filter(([key]) => key !== "stt")
+          .every(([, m]) => m.state !== "loading" && m.state !== "idle");
+        timer = setTimeout(poll, settled ? 12000 : 2500);
       } catch {
         if (stopped) return;
         setHealth({ online: false });
@@ -99,11 +112,13 @@ export default function SceneApp() {
   const fileInputRef = useRef(null);
   const streamRef = useRef(null);
   const busyRef = useRef(false);
+  const scanAbortRef = useRef(null);
   const lastSpokenRef = useRef("");
   const handlersRef = useRef({});
   const recognitionRef = useRef(null);
   const autoDescribeRef = useRef(false);
   const facingRef = useRef("environment");
+  const lastFindSpeakRef = useRef(0);
 
   const [source, setSource] = useState("camera");
   const [camera, setCamera] = useState({ state: "idle", error: null });
@@ -117,7 +132,8 @@ export default function SceneApp() {
   const [liveOverlay, setLiveOverlay] = useState(null);
   const [live, setLive] = useState(false);
   const [liveLine, setLiveLine] = useState("");
-  const [status, setStatus] = useState({ tone: "idle", text: "Ready. Press Space or tap Describe scene." });
+  const [findTarget, setFindTarget] = useState("");
+  const [status, setStatus] = useState({ tone: "idle", text: "Ready. Press Space, double-tap preview, or turn on Wake word (W)." });
   const [announcement, setAnnouncement] = useState({ text: "", n: 0 });
   const [highlight, setHighlight] = useState(null);
   const [listening, setListening] = useState(false);
@@ -130,12 +146,12 @@ export default function SceneApp() {
 
   // ---- Output: speech, screen reader and status line ---------------------------
 
-  const say = useCallback((text, { tone = "idle", status: statusText, voice = true, interrupt = true, remember = true } = {}) => {
+  const say = useCallback((text, { tone = "idle", status: statusText, voice = true, interrupt = true, queue = false, remember = true } = {}) => {
     const s = getSettings();
     setStatus({ tone, text: statusText ?? text });
     setAnnouncement((a) => ({ text, n: a.n + 1 }));
     if (remember) lastSpokenRef.current = text;
-    if (voice && s.speak) speech.speak(text, { rate: voiceRate(s), voiceURI: s.voiceURI, interrupt });
+    if (voice && s.speak) speech.speak(text, { rate: voiceRate(s), voiceURI: s.voiceURI, interrupt, queue });
   }, []);
 
   // ---- Adaptive behaviour ---------------------------------------------------------
@@ -143,7 +159,6 @@ export default function SceneApp() {
   const lastResultAtRef = useRef(null);
   const sinceResult = () => (lastResultAtRef.current == null ? null : performance.now() - lastResultAtRef.current);
 
-  /** Feed a behaviour signal to the adaptive profile; announce any adaptation it makes. */
   const learnFrom = (signal, ctx = {}) => {
     const s = getSettings();
     if (!s.adaptive) return;
@@ -189,6 +204,7 @@ export default function SceneApp() {
         video.srcObject = stream;
         await video.play().catch(() => {});
       }
+      resetTracker();
       setCamera({ state: "ready", error: null });
     } catch (error) {
       const name = error?.name;
@@ -200,12 +216,11 @@ export default function SceneApp() {
             : "missing";
       setCamera({ state: "error", error: kind });
       const s = getSettings();
-      if (s.speak && kind === "blocked") speech.speak("Camera access is blocked. You can allow it in the browser, or choose a photo instead.", { rate: s.rate, voiceURI: s.voiceURI });
+      if (s.speak && kind === "blocked") speech.speak("Camera access is blocked. Allow it in browser settings, or choose a photo instead.", { rate: s.rate, voiceURI: s.voiceURI });
     }
   }, []);
 
   useEffect(() => {
-    // Deferred so React's dev double-mount does not open the camera twice.
     const timer = setTimeout(() => startCamera(), 0);
     const streams = streamRef;
     return () => {
@@ -231,6 +246,7 @@ export default function SceneApp() {
     }
     setPinned(null);
     setLiveOverlay(null);
+    setFindTarget("");
     if (next !== "camera") {
       setLive(false);
       stopCamera();
@@ -252,11 +268,12 @@ export default function SceneApp() {
       const image = await readImageFile(file);
       setPinned(null);
       setLive(false);
+      setFindTarget("");
       if (source === "camera") stopCamera();
       setUploaded(image);
       setSource("upload");
       autoDescribeRef.current = true;
-      say(`Photo loaded. Describing it now.`, { voice: false, status: `Photo loaded: ${image.name}` });
+      say("Photo loaded. Describing it now.", { voice: false, status: `Photo loaded: ${image.name}` });
     } catch (error) {
       cue("error", getSettings());
       say(error.message, { tone: "warn" });
@@ -292,7 +309,7 @@ export default function SceneApp() {
     return () => window.removeEventListener("paste", onPaste);
   }, []);
 
-  // ---- Describe ------------------------------------------------------------------
+  // ---- Describe & Visual Q&A (progressive streaming + latest-frame cancel) --------
 
   const grab = () => {
     if (source === "camera" && !pinned) return captureVideo(videoRef.current);
@@ -300,15 +317,10 @@ export default function SceneApp() {
     return captureImage(imgRef.current);
   };
 
-  const describe = async () => {
+  const describe = async ({ question = null } = {}) => {
     const s = getSettings();
-    if (busyRef.current) {
-      say("Still working on the last scene.", { tone: "loading", interrupt: false });
-      return;
-    }
     let capture = grab();
     if (!capture && source !== "camera" && imgRef.current) {
-      // The photo may still be decoding (e.g. a key press right after picking a sample).
       await imgRef.current.decode().catch(() => {});
       capture = grab();
     }
@@ -327,6 +339,11 @@ export default function SceneApp() {
       return;
     }
 
+    // Cancel any in-flight scan so rapid presses always process the latest frame
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+
     busyRef.current = true;
     setBusy(true);
     setElapsed(0);
@@ -338,52 +355,112 @@ export default function SceneApp() {
 
     const id = makeId();
     let imageKey = still?.url;
-    if (source === "camera") {
+    if (source === "camera" && !question) {
       setPinned({ url: capture.image, key: id });
       imageKey = id;
     } else if (pinned) {
       imageKey = pinned.key;
     }
-    setStatus({ tone: "loading", text: "Looking at the scene…" });
-    setAnnouncement((a) => ({ text: "Looking at the scene", n: a.n + 1 }));
+    setStatus({ tone: "loading", text: question ? `Answering: “${question}”…` : "Scanning objects & depth…" });
+    setAnnouncement((a) => ({ text: question ? "Thinking about your question" : "Scanning scene", n: a.n + 1 }));
+
+    let spokeGist = false;
+    const partial = {
+      id,
+      imageKey,
+      objects: [],
+      text: [],
+      depth_grid: [],
+      description: "",
+      frame: capture.frame,
+      timings: {},
+      warnings: [],
+      at: timeNow(),
+      thumb: capture.thumb,
+      image: capture.image,
+      narration: "",
+    };
 
     try {
-      const data = await analyze({ image: capture.image, tasks: ["objects", "text", "describe"] });
-      const next = {
-        id,
-        imageKey,
-        scanId: data.scan_id,
-        objects: Array.isArray(data.objects) ? data.objects : [],
-        text: Array.isArray(data.text) ? data.text : [],
-        description: typeof data.description === "string" ? data.description : "",
-        source: data.description_source,
-        sourceLabel: data.description_model,
-        frame: data.frame ?? capture.frame,
-        timings: data.processing_ms ?? {},
-        warnings: Array.isArray(data.warnings) ? data.warnings : [],
-        at: timeNow(),
-        thumb: capture.thumb,
-        image: capture.image,
+      const finalize = (data) => {
+        const next = {
+          ...partial,
+          scanId: data.scan_id,
+          objects: Array.isArray(data.objects) ? data.objects : partial.objects,
+          text: Array.isArray(data.text) ? data.text : partial.text,
+          depth_grid: Array.isArray(data.depth_grid) ? data.depth_grid : partial.depth_grid,
+          description: typeof data.description === "string" ? data.description : "",
+          source: data.description_source,
+          sourceLabel: data.description_model,
+          cacheHit: Boolean(data.cache_hit),
+          ocrSkipped: Boolean(data.ocr_skipped),
+          enhanced: Boolean(data.enhanced),
+          frame: data.frame ?? capture.frame,
+          timings: data.processing_ms ?? {},
+          warnings: Array.isArray(data.warnings) ? data.warnings : [],
+        };
+        next.narration = question && next.description ? next.description : composeNarration(next, s.verbosity, learnedPrefs(s));
+        setResult(next);
+        setHistory((items) => [next, ...items.filter((h) => h.id !== next.id)].slice(0, MAX_HISTORY));
+        setSession((x) => ({ scans: x.scans + 1, totalMs: x.totalMs + (next.timings.total || 0) }));
+        const counts = `${next.cacheHit ? "Cached · " : ""}${next.objects.length} ${next.objects.length === 1 ? "object" : "objects"}, ${next.text.length} text ${next.text.length === 1 ? "line" : "lines"} in ${((next.timings.total || 0) / 1000).toFixed(2)} s.`;
+        cue(next.objects.length || next.text.length || next.description ? "success" : "error", s);
+        say(next.narration, {
+          tone: next.warnings.length ? "warn" : "ok",
+          status: next.warnings.length ? `${counts} ${next.warnings[0]}` : counts,
+          interrupt: !spokeGist,
+          queue: spokeGist,
+        });
+        lastResultAtRef.current = performance.now();
+        learnFrom("scan");
       };
-      next.narration = composeNarration(next, s.verbosity, learnedPrefs(s));
-      setResult(next);
-      setHistory((items) => [next, ...items].slice(0, MAX_HISTORY));
-      setSession((x) => ({ scans: x.scans + 1, totalMs: x.totalMs + (next.timings.total || 0) }));
-      const counts = `Found ${next.objects.length} ${next.objects.length === 1 ? "object" : "objects"} and ${next.text.length} text ${next.text.length === 1 ? "line" : "lines"} in ${((next.timings.total || 0) / 1000).toFixed(1)} s.`;
-      cue(next.objects.length || next.text.length || next.description ? "success" : "error", s);
-      say(next.narration, {
-        tone: next.warnings.length ? "warn" : "ok",
-        status: next.warnings.length ? `${counts} ${next.warnings[0]}` : counts,
-      });
-      lastResultAtRef.current = performance.now();
-      learnFrom("scan");
+
+      if (s.streaming) {
+        await analyzeStream({
+          image: capture.image,
+          tasks: ["objects", "text", "describe"],
+          question,
+          signal: controller.signal,
+          onEvent: (event) => {
+            if (event.event === "objects") {
+              partial.objects = Array.isArray(event.objects) ? event.objects : [];
+              partial.depth_grid = Array.isArray(event.depth_grid) ? event.depth_grid : [];
+              partial.timings = { ...partial.timings, ...(event.processing_ms || {}) };
+              setResult({ ...partial });
+              setStatus({ tone: "loading", text: `Found ${partial.objects.length} objects · reading text & summary…` });
+              if (!question && partial.objects.length) {
+                const top = partial.objects[0];
+                if (s.spatialAudio) pingObject(top, partial.frame, { volume: 0.08 });
+                const gist = composeObjectsGist(partial.objects, partial.frame);
+                if (gist && s.speak) {
+                  spokeGist = true;
+                  speech.speak(gist, { rate: voiceRate(s), voiceURI: s.voiceURI, interrupt: true });
+                }
+              }
+            } else if (event.event === "text") {
+              partial.text = Array.isArray(event.text) ? event.text : [];
+              partial.ocrSkipped = Boolean(event.ocr_skipped);
+              partial.timings = { ...partial.timings, ...(event.processing_ms || {}) };
+              setResult({ ...partial });
+            } else if (event.event === "final") {
+              finalize(event);
+            }
+          },
+        });
+      } else {
+        const data = await analyze({ image: capture.image, tasks: ["objects", "text", "describe"], question, signal: controller.signal });
+        finalize(data);
+      }
     } catch (error) {
+      if (error.cancelled) return;
       cue("error", s);
       say(error.message, { tone: "error" });
       if (source === "camera") setPinned(null);
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (scanAbortRef.current === controller) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -424,6 +501,12 @@ export default function SceneApp() {
     else if (speaking) speech.pause();
   };
 
+  const adjustRate = (delta) => {
+    const next = Math.round(Math.min(1.8, Math.max(0.6, getSettings().rate + delta)) * 10) / 10;
+    updateSettings({ rate: next });
+    say(`Speed ${next.toFixed(1)} times.`);
+  };
+
   const setVerbosity = (verbosity) => {
     updateSettings({ verbosity });
     cue("toggle", getSettings());
@@ -447,17 +530,55 @@ export default function SceneApp() {
       setLiveOverlay(null);
       setLiveLine("");
       cue("toggle", s);
-      say("Live mode off.");
+      say("Live tracking off.");
       return;
     }
     if (source !== "camera" || camera.state !== "ready") {
-      say("Live mode needs the camera. Switch to the camera first.", { tone: "warn" });
+      say("Live tracking needs the camera. Switch to the camera first.", { tone: "warn" });
       return;
     }
     setPinned(null);
+    resetTracker();
     setLive(true);
     cue("toggle", s);
-    say("Live mode on. I will tell you when something new comes into view.");
+    say("Live tracking on. I will alert you to confirmed new objects and approaching hazards.");
+  };
+
+  const startFind = (target) => {
+    const cleaned = (target || "").trim();
+    if (!cleaned) return;
+    setFindTarget(cleaned);
+    if (source === "camera" && camera.state === "ready") {
+      setPinned(null);
+      setLive(true);
+      say(`Searching for ${cleaned}. Pan slowly and follow the stereo sonar beacon.`);
+    } else if (result?.objects?.length) {
+      const found = findMatchingObject(cleaned, result.objects, result.frame);
+      if (found) {
+        if (getSettings().spatialAudio) guidePing(found, result.frame);
+        const w = position(found.box, result.frame, found.position);
+        say(`Found ${found.label} at ${w.clock}, ${w.phrase}.`);
+      } else {
+        say(`No ${cleaned} found in the current image.`);
+      }
+    } else {
+      say(`Describe a scene or turn on the camera to find ${cleaned}.`);
+    }
+  };
+
+  const clearFind = () => {
+    setFindTarget("");
+    say("Stopped searching.", { voice: true });
+  };
+
+  const playSweep = () => {
+    const active = live && liveOverlay ? liveOverlay : result;
+    if (!active?.objects?.length) {
+      say("Nothing mapped yet. Describe a scene first.", { tone: "warn" });
+      return;
+    }
+    const count = spatialSweep(active.objects, active.frame);
+    say(`Playing 3D spatial sweep for ${count} objects, left to right.`, { status: `3D audio sweep (${count} objects)`, voice: false });
   };
 
   const speakHelp = () => say(HELP_SPOKEN, { status: "Reading the help aloud." });
@@ -481,37 +602,233 @@ export default function SceneApp() {
     setAnnouncement((a) => ({ text: "Thanks for the feedback.", n: a.n + 1 }));
   };
 
-  const speakSnippet = (text) => say(text, { status: text });
+  const speakSnippet = (text, obj = null) => {
+    if (obj && getSettings().spatialAudio) {
+      pingObject(obj, (live && liveOverlay ? liveOverlay : result)?.frame, { volume: 0.095 });
+    }
+    say(text, { status: text });
+  };
 
-  // ---- Live mode loop ---------------------------------------------------------------
+  const setHudMode = (hudMode) => {
+    updateSettings({ hudMode, showBoxes: hudMode === "all" || hudMode === "boxes" });
+  };
+
+  const toggleWake = () => {
+    const next = !getSettings().wakeWord;
+    updateSettings({ wakeWord: next });
+    cue("toggle", getSettings());
+    say(next ? `Wake word on. Say ${getSettings().wakePhrase}.` : "Wake word off.");
+  };
+
+  const toggleGestures = () => {
+    const next = !getSettings().gestures;
+    if (next && (source !== "camera" || camera.state !== "ready")) {
+      say("Camera hand gestures need the live camera. Switch to the camera first.", { tone: "warn" });
+      return;
+    }
+    updateSettings({ gestures: next });
+    cue("toggle", getSettings());
+    say(next ? "Hand gestures on. Open palm stops voice, closed fist describes, victory reads text." : "Hand gestures off.");
+  };
+
+  // ---- Unified Intent Dispatcher (used by voice cmd, wake word, and gestures!) ---
+
+  const executeIntent = useCallback((transcript) => {
+    const intent = parseIntent(transcript);
+    const h = handlersRef.current;
+    switch (intent.action) {
+      case "describe":
+        h.describe();
+        break;
+      case "ask":
+        h.describe({ question: intent.value });
+        break;
+      case "read_text":
+        h.readText();
+        break;
+      case "repeat":
+        h.replay();
+        break;
+      case "resume":
+        speech.resume();
+        break;
+      case "pause":
+        speech.pause();
+        break;
+      case "stop":
+        h.stop();
+        break;
+      case "live_on":
+        h.live(true);
+        break;
+      case "live_off":
+        h.live(false);
+        break;
+      case "find":
+        h.startFind(intent.value);
+        break;
+      case "find_cancel":
+        h.clearFind();
+        break;
+      case "spatial": {
+        const active = h.getActiveResult();
+        h.say(composeSpatialQuery(intent.value, active?.objects, active?.frame));
+        break;
+      }
+      case "sweep":
+        h.playSweep();
+        break;
+      case "verbosity":
+        h.verbosity(intent.value);
+        break;
+      case "slower":
+        h.adjustRate(-0.1);
+        break;
+      case "faster":
+        h.adjustRate(0.1);
+        break;
+      case "switch_camera":
+        h.switchCamera();
+        break;
+      case "gestures_on":
+        if (!getSettings().gestures) h.toggleGestures();
+        break;
+      case "gestures_off":
+        if (getSettings().gestures) h.toggleGestures();
+        break;
+      case "radar_on":
+        updateSettings({ showRadar: true });
+        h.say("Spatial radar shown.");
+        break;
+      case "radar_off":
+        updateSettings({ showRadar: false });
+        h.say("Spatial radar hidden.");
+        break;
+      case "hud_mode":
+        h.setHudMode(intent.value);
+        h.say(`Overlay set to ${intent.value}.`);
+        break;
+      case "spatial_on":
+        updateSettings({ spatialAudio: true });
+        h.say("3D spatial audio on.");
+        break;
+      case "spatial_off":
+        updateSettings({ spatialAudio: false });
+        h.say("3D spatial audio off.");
+        break;
+      case "help":
+        h.help();
+        break;
+      default:
+        h.say(`I heard “${transcript}”. Try describe, read text, find cup, hazards, audio sweep, or ask a question.`, { tone: "warn" });
+    }
+  }, []);
+
+  // ---- Always-on Wake Word hook --------------------------------------------------
+
+  const wake = useWakeWord({
+    enabled: settings.wakeWord && !listening,
+    wakePhrase: settings.wakePhrase,
+    onWake: () => {
+      speech.stop();
+      cue("wake", getSettings());
+      setStatus({ tone: "loading", text: "Listening for your command…" });
+    },
+    onCommand: (cmd) => {
+      executeIntent(cmd);
+    },
+    onError: (msg) => {
+      updateSettings({ wakeWord: false });
+      say(msg, { tone: "warn" });
+    },
+  });
+
+  // ---- MediaPipe Camera Hand Gestures --------------------------------------------
+
+  const { status: gestureStatus, gestureState } = useHandGestures({
+    enabled: settings.gestures,
+    videoRef,
+    activeCamera: source === "camera" && camera.state === "ready" && !pinned,
+    onGesture: (action, label) => {
+      const h = handlersRef.current;
+      cue("gesture", getSettings());
+      setStatus({ tone: "ok", text: `Gesture: ${label}` });
+      if (action === "stop") h.stop();
+      else if (action === "describe") h.describe();
+      else if (action === "read_text") h.readText();
+      else if (action === "repeat") h.replay();
+      else if (action === "voice") h.voice();
+      else if (action === "toggle_live") h.toggleLive();
+      else if (action === "sweep") h.playSweep();
+      else if (action === "toggle_verbosity") h.toggleVerbosity();
+    },
+    onError: (msg) => say(msg, { tone: "warn", voice: false }),
+  });
+
+  // ---- Touch Gestures on Viewfinder ----------------------------------------------
+
+  const touchHandlers = useTouchGestures({
+    enabled: settings.touchGestures,
+    onDescribe: () => handlersRef.current.describe?.(),
+    onReadText: () => handlersRef.current.readText?.(),
+    onRepeat: () => handlersRef.current.replay?.(),
+    onStop: () => handlersRef.current.stop?.(),
+    onToggleLive: () => handlersRef.current.toggleLive?.(),
+    onVoice: () => handlersRef.current.voice?.(),
+  });
+
+  // ---- Live Tracking & Find Object Beacon loop -----------------------------------
 
   useEffect(() => {
     if (!live) return;
     let cancelled = false;
     let timer;
-    const lastSeen = new Map();
     const tick = async () => {
       if (cancelled) return;
       if (!busyRef.current) {
-        const capture = captureVideo(videoRef.current);
+        const capture = captureVideoFast(videoRef.current);
         if (capture) {
           try {
-            const data = await analyze({ image: capture.image, tasks: ["objects"], timeoutMs: 15000 });
+            const data = await analyze({
+              image: capture.image,
+              tasks: ["objects"],
+              live: true,
+              timeoutMs: 12000,
+            });
             if (cancelled) return;
             const objects = Array.isArray(data.objects) ? data.objects : [];
+            const events = Array.isArray(data.events) ? data.events : [];
+            const depth_grid = Array.isArray(data.depth_grid) ? data.depth_grid : [];
             const frame = data.frame ?? capture.frame;
-            setLiveOverlay({ objects, text: [], frame });
-            const now = performance.now();
-            const recent = [...lastSeen.entries()].filter(([, t]) => now - t < LIVE_RECENT_MS).map(([label]) => ({ label }));
-            const change = composeChange(recent, objects, frame);
-            objects.forEach((o) => lastSeen.set(o.label, now));
-            if (change) {
-              const s = getSettings();
-              setLiveLine(change);
-              cue("change", s);
-              setAnnouncement((a) => ({ text: change, n: a.n + 1 }));
-              lastSpokenRef.current = change;
-              if (s.speak) speech.speak(change, { rate: voiceRate(s), voiceURI: s.voiceURI, interrupt: false });
+            setLiveOverlay({ objects, text: [], depth_grid, frame });
+
+            const s = getSettings();
+            if (findTarget) {
+              const target = findMatchingObject(findTarget, objects, frame);
+              if (target) {
+                if (s.spatialAudio) guidePing(target, frame);
+                const now = performance.now();
+                if (now - lastFindSpeakRef.current > 2800) {
+                  lastFindSpeakRef.current = now;
+                  const w = position(target.box, frame, target.position);
+                  const msg = `${target.label} at ${w.clock}, ${w.shortPhrase}`;
+                  setLiveLine(msg);
+                  if (s.speak) speech.speak(msg, { rate: voiceRate(s), voiceURI: s.voiceURI, interrupt: false });
+                }
+              }
+            } else {
+              const change = composeChange(events, objects, frame);
+              if (change) {
+                const isHazard = change.startsWith("Warning:");
+                setLiveLine(change);
+                cue(isHazard ? "hazard" : "change", s);
+                if (s.spatialAudio && objects[0]) pingObject(objects[0], frame, { volume: isHazard ? 0.11 : 0.065 });
+                setAnnouncement((a) => ({ text: change, n: a.n + 1 }));
+                lastSpokenRef.current = change;
+                if (s.speak) {
+                  speech.speak(change, { rate: voiceRate(s), voiceURI: s.voiceURI, interrupt: isHazard });
+                }
+              }
             }
           } catch (error) {
             if (cancelled) return;
@@ -523,16 +840,16 @@ export default function SceneApp() {
           }
         }
       }
-      if (!cancelled) timer = setTimeout(tick, getSettings().liveInterval * 1000);
+      if (!cancelled) timer = setTimeout(tick, Math.max(0.8, getSettings().liveInterval) * 1000);
     };
     tick();
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [live, say]);
+  }, [live, findTarget, say]);
 
-  // ---- Voice commands ---------------------------------------------------------------
+  // ---- Push-to-Talk Voice command (V key / button) -------------------------------
 
   useEffect(() => {
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -542,23 +859,9 @@ export default function SceneApp() {
     recognition.interimResults = false;
     recognition.maxAlternatives = 3;
     recognition.onresult = (event) => {
-      const alternatives = [...event.results[0]].map((alt) => alt.transcript.toLowerCase().trim());
-      const heard = alternatives[0] || "";
+      const heard = event.results[0]?.[0]?.transcript?.trim() || "";
       setListening(false);
-      const h = handlersRef.current;
-      const has = (...words) => alternatives.some((t) => words.some((w) => t.includes(w)));
-      if (has("describe", "what do you see", "what's in front", "scan", "look")) h.describe();
-      else if (has("read")) h.readText();
-      else if (has("repeat", "again")) h.replay();
-      else if (has("resume", "continue")) speech.resume();
-      else if (has("pause")) speech.pause();
-      else if (has("stop", "quiet", "silence")) h.stop();
-      else if (has("live off", "stop live")) h.live(false);
-      else if (has("live")) h.live(true);
-      else if (has("detail", "more")) h.verbosity("detailed");
-      else if (has("brief", "short", "less")) h.verbosity("short");
-      else if (has("help")) h.help();
-      else h.say(`I heard “${heard}”. Try describe, read text, repeat, stop, live, or help.`, { tone: "warn" });
+      if (heard) handlersRef.current.executeIntent?.(heard);
     };
     recognition.onerror = (event) => {
       setListening(false);
@@ -590,7 +893,7 @@ export default function SceneApp() {
     }
   };
 
-  // ---- Keyboard ------------------------------------------------------------------------
+  // ---- Keyboard ------------------------------------------------------------------
 
   useEffect(() => {
     handlersRef.current = {
@@ -606,9 +909,18 @@ export default function SceneApp() {
       verbosity: setVerbosity,
       live: (on) => (on !== live ? toggleLive() : undefined),
       toggleLive,
+      toggleWake,
+      toggleGestures,
+      playSweep,
+      startFind,
+      clearFind,
+      adjustRate,
+      setHudMode,
       voice: toggleListening,
       switchCamera,
       openPicker,
+      executeIntent,
+      getActiveResult: () => (live && liveOverlay ? liveOverlay : result),
       openHelp: () => setDialog("help"),
     };
   });
@@ -622,7 +934,6 @@ export default function SceneApp() {
       const h = handlersRef.current;
       const key = event.key.toLowerCase();
       if (event.key === " ") {
-        // Space keeps its normal meaning on a focused button; elsewhere it describes.
         if (isInteractive(target)) return;
         event.preventDefault();
         h.describe();
@@ -636,6 +947,9 @@ export default function SceneApp() {
         s: h.stop,
         escape: h.stop,
         l: h.toggleLive,
+        w: h.toggleWake,
+        g: h.toggleGestures,
+        e: h.playSweep,
         o: h.toggleVerbosity,
         v: h.voice,
         c: h.switchCamera,
@@ -653,7 +967,7 @@ export default function SceneApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // ---- First visit -----------------------------------------------------------------------
+  // ---- First visit ---------------------------------------------------------------
 
   useEffect(() => {
     if (!getSettings().onboarded) {
@@ -665,13 +979,14 @@ export default function SceneApp() {
   const finishWelcome = (withGuide) => {
     updateSettings({ onboarded: true });
     setDialog(null);
-    if (withGuide) say(WELCOME_SPOKEN, { status: "Welcome. Press Space to describe the scene." });
+    if (withGuide) say(WELCOME_SPOKEN, { status: "Welcome. Press Space or turn on Wake word (W)." });
   };
 
-  // ---- Render ------------------------------------------------------------------------------
+  // ---- Render --------------------------------------------------------------------
 
   const currentKey = pinned?.key ?? (source === "camera" ? null : still?.url);
   const overlay = live && liveOverlay ? liveOverlay : result && result.imageKey === currentKey ? result : null;
+  const activeDetails = live && liveOverlay ? { ...liveOverlay, text: liveOverlay.text || [] } : result;
   const sessionStats = (() => {
     const rated = Object.values(feedback);
     return {
@@ -684,7 +999,7 @@ export default function SceneApp() {
 
   return (
     <>
-      <TopBar health={health} onHelp={() => setDialog("help")} onSettings={() => setDialog("settings")} />
+      <TopBar health={health} wakeState={wake.state} onHelp={() => setDialog("help")} onSettings={() => setDialog("settings")} />
 
       <main className="mx-auto grid w-full max-w-[1440px] flex-1 items-start gap-4 px-4 pb-32 pt-4 sm:gap-6 sm:px-6 sm:pt-6 lg:grid-cols-[minmax(0,1.55fr)_minmax(380px,1fr)] lg:pb-10">
         <div className="flex min-w-0 flex-col gap-4 sm:gap-6">
@@ -700,8 +1015,13 @@ export default function SceneApp() {
             frozen={pinned}
             onBackToLive={backToLive}
             overlay={overlay}
-            showBoxes={settings.showBoxes}
+            hudMode={settings.hudMode}
+            onHudModeChange={setHudMode}
             highlight={highlight}
+            findTarget={findTarget}
+            gestureState={gestureState}
+            gestureStatus={gestureStatus}
+            touchHandlers={touchHandlers}
             busy={busy}
             live={live}
             sampleId={sampleId}
@@ -713,7 +1033,7 @@ export default function SceneApp() {
           <ControlDock
             busy={busy}
             busyLabel={`Analysing${elapsed ? ` · ${elapsed} s` : "…"}`}
-            onDescribe={describe}
+            onDescribe={() => describe()}
             onReadText={readText}
             onReplay={replay}
             onTogglePause={togglePause}
@@ -726,6 +1046,15 @@ export default function SceneApp() {
             listening={listening}
             onVoice={toggleListening}
             voiceSupported={voiceSupported}
+            wakeState={wake.state}
+            wakeEnabled={settings.wakeWord}
+            onToggleWake={toggleWake}
+            gesturesEnabled={settings.gestures}
+            onToggleGestures={toggleGestures}
+            onSweep={playSweep}
+            findTarget={findTarget}
+            onClearFind={clearFind}
+            onAsk={(q) => describe({ question: q })}
             verbosity={settings.verbosity}
             onVerbosity={setVerbosity}
           />
@@ -741,7 +1070,8 @@ export default function SceneApp() {
             feedback={result?.scanId ? feedback[result.scanId] : undefined}
             onFeedback={rate}
           />
-          <InsightTabs result={live && liveOverlay ? { ...liveOverlay, frame: liveOverlay.frame } : result} history={history} onHighlight={setHighlight} onSpeak={speakSnippet} onRestore={restore} />
+          {settings.showRadar && <RadarWidget result={activeDetails} findTarget={findTarget} />}
+          <InsightTabs result={activeDetails} history={history} onHighlight={setHighlight} onSpeak={speakSnippet} onRestore={restore} />
           <PipelineCard health={health} result={result} session={sessionStats} />
         </div>
       </main>
@@ -753,7 +1083,6 @@ export default function SceneApp() {
         </div>
       </footer>
 
-      {/* Stable live region: the zero-width space makes repeated messages re-announce. */}
       <div aria-live="polite" aria-atomic="true" className="sr-only">
         {announcement.text}
         {announcement.n % 2 ? "\u200b" : ""}

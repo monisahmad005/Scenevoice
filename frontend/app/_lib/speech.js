@@ -3,10 +3,12 @@
 import { useSyncExternalStore } from "react";
 
 // Wrapper around the Web Speech API (speechSynthesis).
-// Long text is split into sentences: Chrome stops a single utterance after ~15 s,
-// and short chunks let Pause / Stop react immediately.
+// Tracks last spoken text and end timestamp so the always-on wake word listener
+// can ignore its own speaker output (software echo suppression).
 
 let snapshot = { speaking: false, paused: false };
+let lastText = "";
+let endedAt = 0;
 const listeners = new Set();
 let generation = 0;
 
@@ -22,6 +24,10 @@ function subscribe(listener) {
 
 export function speechSupported() {
   return typeof window !== "undefined" && "speechSynthesis" in window;
+}
+
+export function getSpeechEchoInfo() {
+  return { speaking: snapshot.speaking, lastText, endedAt };
 }
 
 function splitSentences(text) {
@@ -42,10 +48,12 @@ export const speech = {
     if (!speechSupported() || !text) return;
     const synth = window.speechSynthesis;
     if (!queue && !interrupt && (synth.speaking || synth.pending)) return;
-    // queue: play after whatever is being said now, instead of cutting it off
     if (!queue) {
       generation += 1;
       synth.cancel();
+      lastText = text;
+    } else {
+      lastText = `${lastText} ${text}`.slice(-400);
     }
     const id = generation;
     if (synth.paused) synth.resume();
@@ -67,7 +75,10 @@ export const speech = {
       }
       if (index === chunks.length - 1) {
         const done = () => {
-          if (id === generation) emit({ speaking: false, paused: false });
+          if (id === generation) {
+            endedAt = performance.now();
+            emit({ speaking: false, paused: false });
+          }
         };
         utterance.onend = done;
         utterance.onerror = done;
@@ -79,6 +90,7 @@ export const speech = {
     if (!speechSupported()) return;
     generation += 1;
     window.speechSynthesis.cancel();
+    endedAt = performance.now();
     emit({ speaking: false, paused: false });
   },
   pause() {
