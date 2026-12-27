@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { activityShortLabel, classifyPoseActivity, describeActivity } from "./activityLogic";
+import { withQuietMediaPipeAsync, withQuietMediaPipeSync } from "./quietMediaPipe";
 
 const WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm";
 const MODEL_URLS = [
@@ -24,14 +25,16 @@ async function loadPoseLandmarker() {
       for (const modelAssetPath of MODEL_URLS) {
         for (const delegate of ["GPU", "CPU"]) {
           try {
-            return await vision.PoseLandmarker.createFromOptions(fileset, {
-              baseOptions: { modelAssetPath, delegate },
-              runningMode: "VIDEO",
-              numPoses: 2,
-              minPoseDetectionConfidence: 0.5,
-              minPosePresenceConfidence: 0.5,
-              minTrackingConfidence: 0.45,
-            });
+            return await withQuietMediaPipeAsync(() =>
+              vision.PoseLandmarker.createFromOptions(fileset, {
+                baseOptions: { modelAssetPath, delegate },
+                runningMode: "VIDEO",
+                numPoses: 2,
+                minPoseDetectionConfidence: 0.5,
+                minPosePresenceConfidence: 0.5,
+                minTrackingConfidence: 0.45,
+              })
+            );
           } catch (err) {
             lastError = err;
           }
@@ -74,6 +77,7 @@ export function useActivityTracker({ enabled, videoRef, activeCamera, onActivity
     let cancelled = false;
     let rafId = 0;
     let lastTick = 0;
+    let lastTs = 0;
     let lastVideoTime = -1;
     let history = [];
     let votes = [];
@@ -107,9 +111,12 @@ export function useActivityTracker({ enabled, videoRef, activeCamera, onActivity
         if (video.currentTime === lastVideoTime) return;
         lastVideoTime = video.currentTime;
 
+        const ts = Math.max(lastTs + 1, Math.round(now));
+        lastTs = ts;
+
         let res;
         try {
-          res = landmarker.detectForVideo(video, now);
+          res = withQuietMediaPipeSync(() => landmarker.detectForVideo(video, ts));
         } catch {
           return;
         }

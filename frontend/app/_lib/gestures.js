@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { withQuietMediaPipeAsync, withQuietMediaPipeSync } from "./quietMediaPipe";
 
 const WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm";
 const MODEL_URLS = [
@@ -36,14 +37,16 @@ async function loadRecognizer() {
       for (const modelAssetPath of MODEL_URLS) {
         for (const delegate of ["GPU", "CPU"]) {
           try {
-            return await vision.GestureRecognizer.createFromOptions(fileset, {
-              baseOptions: { modelAssetPath, delegate },
-              runningMode: "VIDEO",
-              numHands: 1,
-              minHandDetectionConfidence: 0.55,
-              minHandPresenceConfidence: 0.55,
-              minTrackingConfidence: 0.5,
-            });
+            return await withQuietMediaPipeAsync(() =>
+              vision.GestureRecognizer.createFromOptions(fileset, {
+                baseOptions: { modelAssetPath, delegate },
+                runningMode: "VIDEO",
+                numHands: 1,
+                minHandDetectionConfidence: 0.55,
+                minHandPresenceConfidence: 0.55,
+                minTrackingConfidence: 0.5,
+              })
+            );
           } catch (err) {
             lastError = err;
           }
@@ -88,6 +91,7 @@ export function useHandGestures({ enabled, videoRef, activeCamera, onGesture, on
     let cancelled = false;
     let rafId = 0;
     let lastTick = 0;
+    let lastTs = 0;
     let lastVideoTime = -1;
     let holdLabel = "";
     let holdStart = 0;
@@ -124,9 +128,12 @@ export function useHandGestures({ enabled, videoRef, activeCamera, onGesture, on
         if (video.currentTime === lastVideoTime) return;
         lastVideoTime = video.currentTime;
 
+        const ts = Math.max(lastTs + 1, Math.round(now));
+        lastTs = ts;
+
         let result;
         try {
-          result = recognizer.recognizeForVideo(video, now);
+          result = withQuietMediaPipeSync(() => recognizer.recognizeForVideo(video, ts));
         } catch {
           return;
         }
