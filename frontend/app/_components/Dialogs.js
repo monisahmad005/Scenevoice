@@ -29,6 +29,7 @@ export const VOICE_COMMANDS = [
   "Hi Scene Voice",
   "what's happening / what is that person doing",
   "are they smiling / is he angry",
+  "are they nodding / shaking their head",
   "did someone move",
   "tell me what's around me",
   "read this / what does it say",

@@ -211,15 +211,18 @@ function drawExpressionOverlay(ctx, expressionState, destX, destY, destW, destH)
   if (!faces?.length) return;
   ctx.save();
   for (const face of faces) {
-    if ((face.expression !== "smiling" && face.expression !== "angry") || !face.box) continue;
+    if (!face.box) continue;
+    const hasExpr = face.expression === "smiling" || face.expression === "angry";
+    const head = face.head;
+    const hasHead = Boolean(head && head.action && head.action !== "centered");
+    if (!hasExpr && !hasHead) continue;
+
     const { x, y, w, h } = face.box;
     const rx = destX + x * destW;
     const ry = destY + y * destH;
     const rw = w * destW;
     const rh = h * destH;
-    const color = face.expression === "angry" ? "#ff5c72" : "#2bc48a";
-    const pct = Math.round((face.confidence || 0) * 100);
-    const tag = `${face.label} · ${pct}%`;
+    const color = face.expression === "angry" ? "#ff5c72" : face.expression === "smiling" ? "#2bc48a" : "#56b4e9";
 
     ctx.lineWidth = 4;
     ctx.strokeStyle = "rgba(0,0,0,0.55)";
@@ -234,17 +237,65 @@ function drawExpressionOverlay(ctx, expressionState, destX, destY, destW, destH)
     ctx.stroke();
 
     ctx.font = `700 ${Math.max(12, Math.min(15, Math.round(destW / 46)))}px var(--font-sans), sans-serif`;
-    const pillW = Math.min(destW - 8, ctx.measureText(tag).width + 16);
-    const pillH = 24;
-    const pillY = ry - pillH - 6 < destY ? ry + rh + 6 : ry - pillH - 6;
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.roundRect(rx, pillY, pillW, pillH, 7);
-    ctx.fill();
-    ctx.fillStyle = face.expression === "angry" ? "#ffffff" : "#04210f";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(tag, rx + 8, pillY + pillH / 2 + 0.5, pillW - 14);
+
+    if (hasExpr) {
+      const pct = Math.round((face.confidence || 0) * 100);
+      const tag = `${face.label} · ${pct}%`;
+      const pillW = Math.min(destW - 8, ctx.measureText(tag).width + 16);
+      const pillH = 24;
+      const pillY = ry - pillH - 6 < destY ? ry + 6 : ry - pillH - 6;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.roundRect(rx, pillY, pillW, pillH, 7);
+      ctx.fill();
+      ctx.fillStyle = face.expression === "angry" ? "#ffffff" : "#04210f";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(tag, rx + 8, pillY + pillH / 2 + 0.5, pillW - 14);
+    }
+
+    if (hasHead) {
+      if (head.nose) {
+        const nx = destX + head.nose.x * destW;
+        const ny = destY + head.nose.y * destH;
+        const arrowLen = Math.max(24, rw * 0.42);
+        const vx = Math.max(-1, Math.min(1, head.yaw * 1.9)) * arrowLen;
+        const vy = Math.max(-1, Math.min(1, head.pitch * 1.9)) * arrowLen;
+        if (Math.hypot(vx, vy) >= 6) {
+          const tx = nx + vx;
+          const ty = ny + vy;
+          const angle = Math.atan2(vy, vx);
+          ctx.strokeStyle = "#56b4e9";
+          ctx.lineWidth = 3;
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(nx, ny);
+          ctx.lineTo(tx, ty);
+          ctx.lineTo(tx - 9 * Math.cos(angle - 0.5), ty - 9 * Math.sin(angle - 0.5));
+          ctx.moveTo(tx, ty);
+          ctx.lineTo(tx - 9 * Math.cos(angle + 0.5), ty - 9 * Math.sin(angle + 0.5));
+          ctx.stroke();
+        }
+        ctx.fillStyle = "#56b4e9";
+        ctx.beginPath();
+        ctx.arc(nx, ny, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const headTag = head.label || expressionState.headLabel;
+      if (headTag) {
+        const pillW = Math.min(destW - 8, ctx.measureText(headTag).width + 16);
+        const pillH = 24;
+        const pillY = ry + rh + 6 + pillH > destY + destH ? ry + rh - pillH - 6 : ry + rh + 6;
+        ctx.fillStyle = "#56b4e9";
+        ctx.beginPath();
+        ctx.roundRect(rx, pillY, pillW, pillH, 7);
+        ctx.fill();
+        ctx.fillStyle = "#071426";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(headTag, rx + 8, pillY + pillH / 2 + 0.5, pillW - 14);
+      }
+    }
   }
   ctx.restore();
 }

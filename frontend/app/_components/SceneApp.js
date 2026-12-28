@@ -555,7 +555,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     },
   });
 
-  // ---- Real-Time Facial Expression Tracking (smiling / angry via blendshapes) ----
+  // ---- Real-Time Facial Expression & Head Movement Tracking ----------------------
 
   const { expressionState } = useExpressionTracker({
     enabled: settings.activityTracking,
@@ -568,6 +568,18 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
         cue(event.urgent ? "hazard" : "change", s);
         say(event.spoken, {
           tone: event.urgent ? "warn" : "ok",
+          interrupt: false,
+          queue: true,
+        });
+      }
+    },
+    onHeadMove: (event) => {
+      pushActivity({ ...event, source: "head" });
+      const s = getSettings();
+      if (s.activityTracking && s.speak && !busyRef.current) {
+        cue("change", s);
+        say(event.spoken, {
+          tone: "ok",
           interrupt: false,
           queue: true,
         });
@@ -668,8 +680,16 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
 
   const reportActivity = () => {
     const currentPose = poseStateRef.current;
-    if (currentPose?.spoken) {
+    if (currentPose?.spoken && currentPose.action !== "standing") {
       say(currentPose.spoken, { tone: currentPose.action === "fallen" ? "warn" : "ok" });
+      return;
+    }
+    if (expressionStateRef.current?.headSpoken) {
+      say(expressionStateRef.current.headSpoken, { tone: "ok" });
+      return;
+    }
+    if (currentPose?.spoken) {
+      say(currentPose.spoken, { tone: "ok" });
       return;
     }
     if (activityLog.length) {
@@ -704,6 +724,24 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       say(`Latest expression: ${latestExpr.spoken}`, {
         tone: latestExpr.action === "angry" ? "warn" : "ok",
       });
+      return;
+    }
+    say("No face is clearly visible right now. Aim the camera toward a person's face.");
+  };
+
+  const reportHead = () => {
+    const current = expressionStateRef.current;
+    if (current?.headSpoken) {
+      say(current.headSpoken, { tone: "ok" });
+      return;
+    }
+    if (current) {
+      say("The person's head is facing straight ahead right now.");
+      return;
+    }
+    const latestHead = activityLog.find((entry) => entry.source === "head");
+    if (latestHead?.spoken) {
+      say(`Latest head movement: ${latestHead.spoken}`, { tone: "ok" });
       return;
     }
     say("No face is clearly visible right now. Aim the camera toward a person's face.");
@@ -827,6 +865,9 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
         break;
       case "expression":
         h.reportExpression();
+        break;
+      case "head":
+        h.reportHead();
         break;
       case "ask":
         cue("toggle", getSettings());
@@ -1156,6 +1197,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       toggleActivity,
       reportActivity,
       reportExpression,
+      reportHead,
       toggleWake,
       toggleGestures,
       playSweep,

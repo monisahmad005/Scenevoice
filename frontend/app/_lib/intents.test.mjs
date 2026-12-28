@@ -51,6 +51,8 @@ test("parseIntent understands natural blind-user speech, STT typos, sleep, and r
   assert.equal(parseIntent("what is happening").action, "activity");
   assert.equal(parseIntent("are they smiling").action, "expression");
   assert.equal(parseIntent("is he angry").action, "expression");
+  assert.equal(parseIntent("are they nodding").action, "head");
+  assert.equal(parseIntent("is he shaking his head").action, "head");
   assert.equal(parseIntent("what is written on this box").action, "read_text");
   assert.deepEqual(parseIntent("where is my phone"), { action: "find", value: "phone", confidence: 0.9 });
   assert.deepEqual(parseIntent("fine cup"), { action: "find", value: "cup", confidence: 0.95 });
