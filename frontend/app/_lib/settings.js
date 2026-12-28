@@ -20,8 +20,8 @@ export const DEFAULT_SETTINGS = {
   haptics: true,
   spatialAudio: true, // 3D HRTF directional audio sonar
   streaming: true, // progressive stage-by-stage results
-  wakeWord: true, // always-on hands-free "Hey SceneVoice" listener
-  wakePhrase: "hey scenevoice",
+  wakeWord: true, // always-on hands-free "Hi Scene Voice" listener
+  wakePhrase: "hi scene voice",
   activityTracking: true, // real-time MediaPipe pose + offline pixel motion tracker
   gestures: false, // MediaPipe camera hand gestures
   touchGestures: true, // double-tap / swipe controls on viewfinder

@@ -33,9 +33,9 @@ import TopBar from "./TopBar";
 import Viewfinder, { SAMPLES } from "./Viewfinder";
 
 const HELP_SPOKEN =
-  "SceneVoice help. Just say Hey SceneVoice followed by any natural request, like describe what's around me, what is that person doing, read this label, find my cup, is the path clear, speak louder, or ask any question. Keyboard: Space describes, R reads text, T toggles activity tracking, L toggles live tracking, W toggles wake word, G toggles hand gestures, E plays a 3D audio sweep, and S stops voice.";
+  "SceneVoice help. Just say Hi Scene Voice followed by any natural request, like describe what's around me, what is that person doing, read this label, find my cup, is the path clear, speak louder, go to sleep, or ask any question. Keyboard: Space describes, R reads text, T toggles activity tracking, L toggles live tracking, W toggles wake word, G toggles hand gestures, E plays a 3D audio sweep, and S stops voice.";
 const WELCOME_SPOKEN =
-  "Welcome to SceneVoice. Allow camera and microphone access once. Activity tracking watches for movement and people waving, walking, sitting, or falling. Say Hey SceneVoice anytime to speak a command.";
+  "Welcome to SceneVoice. Activity tracking watches for movement and people waving, walking, sitting, or falling. Say Hi Scene Voice anytime to speak a command, or say sleep to return to the microphone screen.";
 const MAX_HISTORY = 12;
 const MAX_ACTIVITY_LOG = 18;
 
@@ -108,7 +108,7 @@ function useHealth() {
   return health;
 }
 
-export default function SceneApp() {
+export default function SceneApp({ initialCommand = null, onSleep = null }) {
   const settings = useSettings();
   const { speaking, paused } = useSpeechState();
   const health = useHealth();
@@ -131,6 +131,8 @@ export default function SceneApp() {
   const facingRef = useRef("environment");
   const lastFindSpeakRef = useRef(0);
   const poseStateRef = useRef(null);
+  const pendingCommandRef = useRef(initialCommand);
+  const greetedRef = useRef(false);
 
   const [source, setSource] = useState("camera");
   const [camera, setCamera] = useState({ state: "idle", error: null });
@@ -146,7 +148,7 @@ export default function SceneApp() {
   const [live, setLive] = useState(false);
   const [liveLine, setLiveLine] = useState("");
   const [findTarget, setFindTarget] = useState("");
-  const [status, setStatus] = useState({ tone: "idle", text: "Ready. Say “Hey SceneVoice” or press Space." });
+  const [status, setStatus] = useState({ tone: "idle", text: "Ready. Say “Hi Scene Voice” or press Space." });
   const [announcement, setAnnouncement] = useState({ text: "", n: 0 });
   const [highlight, setHighlight] = useState(null);
   const [listening, setListening] = useState(false);
@@ -840,6 +842,9 @@ export default function SceneApp() {
       case "help":
         h.help();
         break;
+      case "sleep":
+        h.sleep?.();
+        break;
       default:
         h.say(`I heard “${raw}”. Try asking what is happening, describe, read text, find cup, or any question.`, { tone: "warn" });
     }
@@ -851,6 +856,7 @@ export default function SceneApp() {
     enabled: settings.wakeWord && !listening,
     wakePhrase: settings.wakePhrase,
     lang: settings.speechLang || "en-GB",
+    startDelayMs: 250,
     onWake: () => {
       speech.stop();
       cue("wake", getSettings());
@@ -1056,6 +1062,12 @@ export default function SceneApp() {
       switchCamera,
       openPicker,
       executeIntent,
+      sleep: () => {
+        speech.stop();
+        stopCamera();
+        setLive(false);
+        onSleep?.();
+      },
       getActiveResult: () => (live && liveOverlay ? liveOverlay : result),
       openHelp: () => setDialog("help"),
     };
@@ -1104,19 +1116,36 @@ export default function SceneApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // ---- First visit ---------------------------------------------------------------
+  // ---- Activation greeting / one-breath command from WakeScreen ------------------
 
   useEffect(() => {
-    if (!getSettings().onboarded) {
-      const timer = setTimeout(() => setDialog("welcome"), 400);
-      return () => clearTimeout(timer);
+    if (greetedRef.current) return;
+    if (pendingCommandRef.current) {
+      // Wait for camera if it's still starting so "Hi Scene Voice, describe" sees live video
+      if (source === "camera" && (camera.state === "idle" || camera.state === "starting")) return;
+      const t = setTimeout(() => {
+        if (greetedRef.current) return;
+        greetedRef.current = true;
+        const cmd = pendingCommandRef.current;
+        pendingCommandRef.current = null;
+        if (cmd) handlersRef.current.executeIntent?.(cmd);
+      }, 150);
+      return () => clearTimeout(t);
     }
-  }, []);
+    const t = setTimeout(() => {
+      if (greetedRef.current) return;
+      greetedRef.current = true;
+      say("SceneVoice started. I'm listening.", {
+        status: "Started. Say “Hi Scene Voice” followed by a command, or press Space.",
+      });
+    }, 150);
+    return () => clearTimeout(t);
+  }, [camera.state, source, say]);
 
   const finishWelcome = (withGuide) => {
     updateSettings({ onboarded: true });
     setDialog(null);
-    if (withGuide) say(WELCOME_SPOKEN, { status: "Welcome. Allow camera & mic, then say “Hey SceneVoice”." });
+    if (withGuide) say(WELCOME_SPOKEN, { status: "Welcome. Say “Hi Scene Voice” anytime." });
   };
 
   // ---- Render --------------------------------------------------------------------
@@ -1141,6 +1170,7 @@ export default function SceneApp() {
         wakeState={wake.state}
         micLevel={wake.micLevel}
         onToggleWake={toggleWake}
+        onSleep={onSleep ? () => handlersRef.current.sleep?.() : undefined}
         onHelp={() => setDialog("help")}
         onSettings={() => setDialog("settings")}
       />
