@@ -20,8 +20,8 @@ export const GESTURE_MAP = {
   ILoveYou: { action: "toggle_live", label: "Toggle live" },
 };
 
-const HOLD_MS = 420;
-const COOLDOWN_MS = 950;
+const HOLD_MS = 380;
+const COOLDOWN_MS = 650;
 const FRAME_INTERVAL_MS = 95; // ~10.5 FPS keeps CPU usage light alongside camera & video
 const SWIPE_WINDOW_MS = 380;
 const SWIPE_DELTA_X = 0.24;
@@ -66,17 +66,19 @@ async function loadRecognizer() {
  * Returns { status, error, gestureState } where gestureState drives the 21-point
  * hand skeleton + hold-to-confirm radial ring rendered by CgHudCanvas.
  */
-export function useHandGestures({ enabled, videoRef, activeCamera, onGesture, onError }) {
+export function useHandGestures({ enabled, videoRef, activeCamera, resumeLiveArmed = false, onGesture, onError }) {
   const [status, setStatus] = useState("off"); // off | loading | ready | error
   const [error, setError] = useState(null);
   const [gestureState, setGestureState] = useState(null);
   const onGestureRef = useRef(onGesture);
   const onErrorRef = useRef(onError);
+  const resumeLiveArmedRef = useRef(resumeLiveArmed);
 
   useEffect(() => {
     onGestureRef.current = onGesture;
     onErrorRef.current = onError;
-  }, [onGesture, onError]);
+    resumeLiveArmedRef.current = resumeLiveArmed;
+  }, [onGesture, onError, resumeLiveArmed]);
 
   useEffect(() => {
     if (!enabled || !activeCamera) {
@@ -170,7 +172,7 @@ export function useHandGestures({ enabled, videoRef, activeCamera, onGesture, on
 
         // Static pose hold-to-confirm detection
         const top = result?.gestures?.[0]?.[0];
-        const category = top?.score >= 0.62 ? top.categoryName : "";
+        const category = top?.score >= 0.60 ? top.categoryName : "";
         const mapped = GESTURE_MAP[category];
 
         if (!mapped || now < cooldownUntil) {
@@ -180,18 +182,22 @@ export function useHandGestures({ enabled, videoRef, activeCamera, onGesture, on
           return;
         }
 
+        const isOpenResume = category === "Open_Palm" && resumeLiveArmedRef.current;
+        const action = isOpenResume ? "resume_live" : mapped.action;
+        const actionLabel = isOpenResume ? "Resume live" : mapped.label;
+
         if (category !== holdLabel) {
           holdLabel = category;
           holdStart = now;
         }
         const progress = Math.min(1, (now - holdStart) / HOLD_MS);
-        setGestureState({ landmarks, label: category, actionLabel: mapped.label, progress });
+        setGestureState({ landmarks, label: category, actionLabel, progress });
 
         if (progress >= 1) {
           cooldownUntil = now + COOLDOWN_MS;
           holdLabel = "";
           holdStart = 0;
-          onGestureRef.current?.(mapped.action, mapped.label);
+          onGestureRef.current?.(action, actionLabel);
         }
       };
 
