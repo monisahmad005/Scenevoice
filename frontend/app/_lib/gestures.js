@@ -1,9 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { withQuietMediaPipeAsync, withQuietMediaPipeSync } from "./quietMediaPipe";
+import { loadVisionTask, withQuietMediaPipeSync } from "./quietMediaPipe";
 
-const WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm";
 const MODEL_URLS = [
   "/models/gesture_recognizer.task",
   "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
@@ -30,30 +29,18 @@ let recognizerPromise = null;
 
 async function loadRecognizer() {
   if (!recognizerPromise) {
-    recognizerPromise = (async () => {
-      const vision = await import("@mediapipe/tasks-vision");
-      const fileset = await vision.FilesetResolver.forVisionTasks(WASM_URL);
-      let lastError = null;
-      for (const modelAssetPath of MODEL_URLS) {
-        for (const delegate of ["GPU", "CPU"]) {
-          try {
-            return await withQuietMediaPipeAsync(() =>
-              vision.GestureRecognizer.createFromOptions(fileset, {
-                baseOptions: { modelAssetPath, delegate },
-                runningMode: "VIDEO",
-                numHands: 1,
-                minHandDetectionConfidence: 0.55,
-                minHandPresenceConfidence: 0.55,
-                minTrackingConfidence: 0.5,
-              })
-            );
-          } catch (err) {
-            lastError = err;
-          }
-        }
-      }
-      throw lastError || new Error("Could not load hand gesture model.");
-    })().catch((err) => {
+    recognizerPromise = loadVisionTask({
+      modelUrls: MODEL_URLS,
+      create: (vision, fileset, { modelAssetPath, delegate }) =>
+        vision.GestureRecognizer.createFromOptions(fileset, {
+          baseOptions: { modelAssetPath, delegate },
+          runningMode: "VIDEO",
+          numHands: 1,
+          minHandDetectionConfidence: 0.55,
+          minHandPresenceConfidence: 0.55,
+          minTrackingConfidence: 0.5,
+        }),
+    }).catch((err) => {
       recognizerPromise = null;
       throw err;
     });

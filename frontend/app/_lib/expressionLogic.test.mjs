@@ -48,3 +48,23 @@ test("classifyExpression does not misclassify furrowed angry grimace as smiling"
   );
   assert.equal(res.expression, "angry");
 });
+
+test("classifyExpression detects angry expression when eyes are wide open", () => {
+  const res = classifyExpression(shapes({ eyeWideLeft: 0.55, eyeWideRight: 0.52 }));
+  assert.equal(res.expression, "angry");
+  assert.equal(res.label, "Angry");
+  assert.match(res.spoken, /angry/i);
+});
+
+test("classifyExpression keeps wide-eyed excited smile as smiling", () => {
+  const res = classifyExpression(
+    shapes({ mouthSmileLeft: 0.68, mouthSmileRight: 0.7, eyeWideLeft: 0.46, eyeWideRight: 0.44 })
+  );
+  assert.equal(res.expression, "smiling");
+});
+
+test("classifyExpression keeps slightly open resting eyes neutral", () => {
+  const res = classifyExpression(shapes({ eyeWideLeft: 0.16, eyeWideRight: 0.14 }));
+  assert.equal(res.expression, "neutral");
+});
+

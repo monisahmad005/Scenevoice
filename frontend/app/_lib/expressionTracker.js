@@ -2,15 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { classifyExpression, describeExpression, expressionShortLabel } from "./expressionLogic";
-import { withQuietMediaPipeAsync, withQuietMediaPipeSync } from "./quietMediaPipe";
+import { loadVisionTask, withQuietMediaPipeSync } from "./quietMediaPipe";
 
-const WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm";
 const MODEL_URLS = [
   "/models/face_landmarker.task",
   "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
 ];
 
-const FRAME_MS = 180; // ~5.5 FPS keeps CPU usage light alongside pose & gestures
+const FRAME_MS = 220; // ~4.5 FPS keeps CPU/GPU headroom for pose & hand tracking
 const VOTE_WINDOW = 5;
 const ANNOUNCE_COOLDOWN_MS = 3800;
 
@@ -18,31 +17,19 @@ let facePromise = null;
 
 async function loadFaceLandmarker() {
   if (!facePromise) {
-    facePromise = (async () => {
-      const vision = await import("@mediapipe/tasks-vision");
-      const fileset = await vision.FilesetResolver.forVisionTasks(WASM_URL);
-      let lastError = null;
-      for (const modelAssetPath of MODEL_URLS) {
-        for (const delegate of ["GPU", "CPU"]) {
-          try {
-            return await withQuietMediaPipeAsync(() =>
-              vision.FaceLandmarker.createFromOptions(fileset, {
-                baseOptions: { modelAssetPath, delegate },
-                runningMode: "VIDEO",
-                numFaces: 2,
-                outputFaceBlendshapes: true,
-                minFaceDetectionConfidence: 0.5,
-                minFacePresenceConfidence: 0.5,
-                minTrackingConfidence: 0.45,
-              })
-            );
-          } catch (err) {
-            lastError = err;
-          }
-        }
-      }
-      throw lastError || new Error("Could not load face expression model.");
-    })().catch((err) => {
+    facePromise = loadVisionTask({
+      modelUrls: MODEL_URLS,
+      create: (vision, fileset, { modelAssetPath, delegate }) =>
+        vision.FaceLandmarker.createFromOptions(fileset, {
+          baseOptions: { modelAssetPath, delegate },
+          runningMode: "VIDEO",
+          numFaces: 2,
+          outputFaceBlendshapes: true,
+          minFaceDetectionConfidence: 0.5,
+          minFacePresenceConfidence: 0.5,
+          minTrackingConfidence: 0.45,
+        }),
+    }).catch((err) => {
       facePromise = null;
       throw err;
     });
@@ -82,13 +69,15 @@ export function useExpressionTracker({ enabled, videoRef, activeCamera, onExpres
     let votes = [];
     let lastSpoken = "";
     let lastSpokenAt = 0;
+    let warnedDetect = false;
 
     const start = async () => {
       setStatus("loading");
       let landmarker;
       try {
         landmarker = await loadFaceLandmarker();
-      } catch {
+      } catch (err) {
+        console.warn("FaceLandmarker failed to load:", err);
         if (!cancelled) {
           setStatus("error");
           onErrorRef.current?.("Facial expression model unavailable.");
@@ -116,7 +105,11 @@ export function useExpressionTracker({ enabled, videoRef, activeCamera, onExpres
         let res;
         try {
           res = withQuietMediaPipeSync(() => landmarker.detectForVideo(video, ts));
-        } catch {
+        } catch (err) {
+          if (!warnedDetect) {
+            warnedDetect = true;
+            console.warn("FaceLandmarker detectForVideo failed:", err);
+          }
           return;
         }
 
