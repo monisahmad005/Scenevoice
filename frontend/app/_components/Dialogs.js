@@ -28,6 +28,7 @@ export const SHORTCUTS = [
 export const VOICE_COMMANDS = [
   "Hi Scene Voice",
   "what's happening / what is that person doing",
+  "are they smiling / is he angry",
   "did someone move",
   "tell me what's around me",
   "read this / what does it say",

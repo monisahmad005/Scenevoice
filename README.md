@@ -25,6 +25,7 @@ Point a camera (or choose a photo) and SceneVoice **detects & tracks objects** (
 
 ### 3. Real-Time Activity, Pose & Motion Tracking (`T` key, ON by default)
 - **Full-body human pose & action recognition:** MediaPipe `PoseLandmarker` (33 landmarks, ~8 FPS in-browser) detects **waving**, **right/left hand raised**, **both hands up**, **reaching out**, **walking left/right**, **approaching**, **moving away**, **bending down**, **sitting**, and **possible falls / lying down**, rendered live with a skeleton overlay and timestamped **Activity** tab.
+- **Facial expression detection (`FaceLandmarker` blendshapes):** captures **smiling** and **angry** expressions in real time (~5.5 FPS), draws color-coded face badges on the HUD, includes the captured expression in scene descriptions (including closed-fist captures), logs expression events in the **Activity** tab, and answers voice questions like *"are they smiling?"* or *"is he angry?"*.
 - **Zero-download offline motion fallback:** lightweight `64×36` frame-differencing tracker (`motionTracker.js`) runs offline immediately and reports motion zone & horizontal flow direction even before the pose model loads.
 - **Continuous backend `SceneTracker`:** centroid-fallback matching tracks fast-moving people across live polls and emits `approaching`, `zone_change` (*"moved from your left to straight ahead"*), `activity` (*"lying down / bent down"*), and `departed` events.
 

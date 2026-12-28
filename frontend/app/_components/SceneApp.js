@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { effectiveRate, getProfile, observe } from "../_lib/adaptive";
 import { useActivityTracker } from "../_lib/activityTracker";
 import { analyze, analyzeStream, fetchHealth, resetTracker, sendFeedback } from "../_lib/api";
+import { useExpressionTracker } from "../_lib/expressionTracker";
 import { cue } from "../_lib/feedback";
 import { useHandGestures } from "../_lib/gestures";
 import { captureImage, captureVideo, captureVideoFast, readImageFile } from "../_lib/image";
@@ -131,6 +132,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   const facingRef = useRef("environment");
   const lastFindSpeakRef = useRef(0);
   const poseStateRef = useRef(null);
+  const expressionStateRef = useRef(null);
   const pendingCommandRef = useRef(initialCommand);
   const greetedRef = useRef(false);
   const gestureCaptureRef = useRef(false);
@@ -381,6 +383,11 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     cue("capture", s);
     speech.stop();
 
+    const capturedExpression =
+      source === "camera" && (expressionStateRef.current?.expression === "smiling" || expressionStateRef.current?.expression === "angry")
+        ? expressionStateRef.current
+        : null;
+
     const id = makeId();
     let imageKey = still?.url;
     if (source === "camera" && !question) {
@@ -400,6 +407,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       text: [],
       depth_grid: [],
       description: "",
+      expression: capturedExpression ? { expression: capturedExpression.expression, label: capturedExpression.label, zone: capturedExpression.zone, spoken: capturedExpression.spoken } : null,
       frame: capture.frame,
       timings: {},
       warnings: [],
@@ -427,7 +435,11 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
           timings: data.processing_ms ?? {},
           warnings: Array.isArray(data.warnings) ? data.warnings : [],
         };
-        next.narration = question && next.description ? next.description : composeNarration(next, s.verbosity, learnedPrefs(s));
+        const baseNarration = question && next.description ? next.description : composeNarration(next, s.verbosity, learnedPrefs(s));
+        next.narration =
+          !question && capturedExpression?.spoken && !baseNarration.toLowerCase().includes(capturedExpression.expression)
+            ? `${capturedExpression.spoken} ${baseNarration}`
+            : baseNarration;
         setResult(next);
         setHistory((items) => [next, ...items.filter((h) => h.id !== next.id)].slice(0, MAX_HISTORY));
         setSession((x) => ({ scans: x.scans + 1, totalMs: x.totalMs + (next.timings.total || 0) }));
@@ -543,6 +555,31 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     },
   });
 
+  // ---- Real-Time Facial Expression Tracking (smiling / angry via blendshapes) ----
+
+  const { expressionState } = useExpressionTracker({
+    enabled: settings.activityTracking,
+    videoRef,
+    activeCamera,
+    onExpression: (event) => {
+      pushActivity({ ...event, action: event.expression, source: "expression" });
+      const s = getSettings();
+      if (s.activityTracking && s.speak && !busyRef.current) {
+        cue(event.urgent ? "hazard" : "change", s);
+        say(event.spoken, {
+          tone: event.urgent ? "warn" : "ok",
+          interrupt: false,
+          queue: true,
+        });
+      }
+    },
+    onError: (msg) => setStatus({ tone: "warn", text: msg }),
+  });
+
+  useEffect(() => {
+    expressionStateRef.current = expressionState;
+  }, [expressionState]);
+
   // ---- Other actions -------------------------------------------------------------
 
   const readText = () => {
@@ -644,6 +681,32 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       return;
     }
     say("No movement or person activity detected right now. Make sure the camera is on.");
+  };
+
+  const reportExpression = () => {
+    const current = expressionStateRef.current;
+    if (current?.spoken) {
+      say(current.spoken, { tone: current.expression === "angry" ? "warn" : "ok" });
+      return;
+    }
+    if (current) {
+      say("The person looks neutral right now — neither smiling nor angry.");
+      return;
+    }
+    if (result?.expression?.spoken) {
+      say(`In the captured scan: ${result.expression.spoken}`, {
+        tone: result.expression.expression === "angry" ? "warn" : "ok",
+      });
+      return;
+    }
+    const latestExpr = activityLog.find((entry) => entry.source === "expression");
+    if (latestExpr?.spoken) {
+      say(`Latest expression: ${latestExpr.spoken}`, {
+        tone: latestExpr.action === "angry" ? "warn" : "ok",
+      });
+      return;
+    }
+    say("No face is clearly visible right now. Aim the camera toward a person's face.");
   };
 
   const startFind = (target) => {
@@ -761,6 +824,9 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
         break;
       case "activity":
         h.reportActivity();
+        break;
+      case "expression":
+        h.reportExpression();
         break;
       case "ask":
         cue("toggle", getSettings());
@@ -1077,6 +1143,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       toggleLive,
       toggleActivity,
       reportActivity,
+      reportExpression,
       toggleWake,
       toggleGestures,
       playSweep,
@@ -1224,6 +1291,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
             gestureStatus={gestureStatus}
             poseState={poseState}
             motionState={motionState}
+            expressionState={expressionState}
             activityStatus={activityStatus}
             touchHandlers={touchHandlers}
             busy={busy}

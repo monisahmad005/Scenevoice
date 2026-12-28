@@ -58,6 +58,7 @@ export default function Viewfinder({
   gestureStatus,
   poseState,
   motionState,
+  expressionState,
   activityStatus,
   touchHandlers,
   busy,
@@ -153,6 +154,7 @@ export default function Viewfinder({
           gestureState={gestureState}
           poseState={poseState}
           motionState={motionState}
+          expressionState={expressionState}
         />
         <Corners />
 
@@ -170,6 +172,16 @@ export default function Viewfinder({
             </span>
           )}
           <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            {showVideo && (expressionState?.expression === "smiling" || expressionState?.expression === "angry") && (
+              <span
+                className={cx(
+                  "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold",
+                  expressionState.expression === "angry" ? "bg-danger text-danger-ink" : "bg-ok text-[#04210f]"
+                )}
+              >
+                {expressionState.label}
+              </span>
+            )}
             {showVideo && activityChipText && (
               <span
                 className={cx(
