@@ -215,11 +215,25 @@ function activityPhrase(label, activity, zone) {
 export function composeChange(events, objects, frame) {
   if (!Array.isArray(events) || !events.length) return "";
 
+  const added = events.filter((e) => e.type === "new").slice(0, 3);
+  const addedText = added.length
+    ? `Now in view: ${listJoin(added.map((e) => `${withCount(e.label, 1)} ${position(null, frame, e.position).shortPhrase}`))}`
+    : "";
+
   const approaching = events.find((e) => e.type === "approaching");
   if (approaching) {
     const where = position(null, frame, approaching.position);
-    return sentence(`Warning: ${approaching.label} approaching ${where.shortPhrase}`);
+    const base = `Warning: ${approaching.label} approaching ${where.shortPhrase}`;
+    const extraNew = added.filter((e) => e.track_id !== approaching.track_id);
+    if (extraNew.length) {
+      const names = listJoin(extraNew.map((e) => `${withCount(e.label, 1)} ${position(null, frame, e.position).shortPhrase}`));
+      return sentence(`${base}. Also in view: ${names}`);
+    }
+    return sentence(base);
   }
+
+  // Prioritize newly appearing objects ahead of routine activity/zone updates so they are never dropped.
+  if (addedText) return sentence(addedText);
 
   const activity = events.find((e) => e.type === "activity");
   if (activity) {
@@ -230,15 +244,6 @@ export function composeChange(events, objects, frame) {
   const moved = events.find((e) => e.type === "zone_change");
   if (moved) {
     return sentence(`${moved.label} moved from ${zoneWords(moved.from)} to ${zoneWords(moved.to)}`);
-  }
-
-  const added = events.filter((e) => e.type === "new").slice(0, 2);
-  if (added.length) {
-    const phrases = added.map((e) => {
-      const where = position(null, frame, e.position);
-      return `${withCount(e.label, 1)} ${where.shortPhrase}`;
-    });
-    return sentence(`Now in view: ${listJoin(phrases)}`);
   }
 
   const departed = events.find((e) => e.type === "departed");

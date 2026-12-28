@@ -6,16 +6,17 @@
 //   + OpenCV decode latency drastically for smooth real-time hazard tracking.
 
 const MAX_SIDE = 1024;
-const LIVE_SIDE = 512;
+const LIVE_SIDE = 416;
 const THUMB_SIDE = 160;
+let liveCanvas = null;
 
-function drawScaled(source, width, height, maxSide, quality) {
+function drawScaled(source, width, height, maxSide, quality, reuseCanvas = null) {
   const scale = Math.min(1, maxSide / Math.max(width, height));
   const w = Math.max(1, Math.round(width * scale));
   const h = Math.max(1, Math.round(height * scale));
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
+  const canvas = reuseCanvas || document.createElement("canvas");
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
   const ctx = canvas.getContext("2d");
   ctx.fillStyle = "#000";
   ctx.fillRect(0, 0, w, h);
@@ -34,7 +35,8 @@ export function captureVideo(video) {
 /** Grab a compact video frame tuned for fast live tracking and Find mode. */
 export function captureVideoFast(video) {
   if (!video || !video.videoWidth) return null;
-  const fast = drawScaled(video, video.videoWidth, video.videoHeight, LIVE_SIDE, 0.72);
+  if (!liveCanvas && typeof document !== "undefined") liveCanvas = document.createElement("canvas");
+  const fast = drawScaled(video, video.videoWidth, video.videoHeight, LIVE_SIDE, 0.65, liveCanvas);
   return { image: fast.url, frame: { w: fast.w, h: fast.h }, thumb: null };
 }
 

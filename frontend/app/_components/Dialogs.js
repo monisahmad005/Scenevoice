@@ -342,8 +342,9 @@ export function SettingsDialog({ open, onClose }) {
             <Segmented
               label="Live mode interval"
               value={String(settings.liveInterval)}
-              onChange={(value) => updateSettings({ liveInterval: Number(value) })}
+              onChange={(value) => updateSettings({ liveInterval: Number(value), liveIntervalFastV1: true })}
               options={[
+                { value: "0.35", label: "0.35 s" },
                 { value: "0.7", label: "0.7 s" },
                 { value: "1", label: "1 s" },
                 { value: "2", label: "2 s" },

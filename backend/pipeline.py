@@ -122,12 +122,12 @@ def detect_objects(image: np.ndarray, *, live: bool = False) -> list[dict]:
     return objects[: config.YOLO_MAX_OBJECTS]
 
 
-def compute_depth_grid(image: np.ndarray, objects: list[dict]) -> tuple[list[list[float]], str]:
+def compute_depth_grid(image: np.ndarray, objects: list[dict], *, live: bool = False) -> tuple[list[list[float]], str]:
     if not config.DEPTH_ENABLED:
         return [], "disabled"
     height, width = image.shape[:2]
     slot = SLOTS.get("depth")
-    if slot and slot.state == "ready" and hasattr(slot.instance, "predict_grid"):
+    if not live and slot and slot.state == "ready" and hasattr(slot.instance, "predict_grid"):
         try:
             with slot.run_lock:
                 grid = slot.instance.predict_grid(image, config.DEPTH_GRID_W, config.DEPTH_GRID_H)
@@ -287,8 +287,8 @@ def analyze_stream(
     height, width = raw_image.shape[:2]
     timings["decode"] = _ms(start)
 
-    # Check perceptual dHash cache (skip cache in live mode because tracking needs frame deltas)
-    dhash = spatial.compute_dhash(raw_image)
+    # Check perceptual dHash cache (skip hashing and cache lookup in live mode)
+    dhash = None if (live or bypass_cache) else spatial.compute_dhash(raw_image)
     ckey = _cache_key(tasks, live, question)
     if not live and not bypass_cache:
         cached = CACHE.get(dhash, ckey)
@@ -336,7 +336,7 @@ def analyze_stream(
         timings["objects"] = _ms(start)
 
         dstart = time.perf_counter()
-        depth_grid, depth_engine = compute_depth_grid(raw_image, objects)
+        depth_grid, depth_engine = compute_depth_grid(raw_image, objects, live=live)
         timings["depth"] = _ms(dstart)
 
         yield {

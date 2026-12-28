@@ -28,7 +28,7 @@ export const DEFAULT_SETTINGS = {
   hudMode: "all", // all | boxes | depth | off
   showBoxes: true, // kept synced with hudMode for backwards compatibility
   showRadar: true, // 2.5D egocentric spatial radar minimap
-  liveInterval: 1.0, // seconds between live-mode backend polls
+  liveInterval: 0.35, // seconds target cadence between live-mode backend polls
   adaptive: true, // learn from behaviour (on this device only)
   onboarded: false,
 };
@@ -43,6 +43,10 @@ function load() {
   try {
     const saved = JSON.parse(window.localStorage.getItem(KEY) || "{}");
     state = { ...DEFAULT_SETTINGS, ...saved };
+    // Migrate legacy 1.0 s default once so existing browsers get faster live object recognition.
+    if (!saved.liveIntervalFastV1 && Number(saved.liveInterval) === 1) {
+      state.liveInterval = DEFAULT_SETTINGS.liveInterval;
+    }
     if (!saved.theme) state.theme = document.documentElement.dataset.theme || DEFAULT_SETTINGS.theme;
   } catch {
     state = DEFAULT_SETTINGS;
