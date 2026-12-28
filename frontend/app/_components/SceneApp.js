@@ -1005,6 +1005,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     let timer;
     const tick = async () => {
       if (cancelled) return;
+      const started = performance.now();
       if (!busyRef.current) {
         const capture = captureVideoFast(videoRef.current);
         if (capture) {
@@ -1040,13 +1041,20 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
               const change = composeChange(events, objects, frame);
               if (change) {
                 const isUrgent = change.startsWith("Warning:");
+                const hasNew = events.some((e) => e.type === "new");
                 pushActivity({ action: events[0]?.type || "change", label: change, spoken: change, urgent: isUrgent, source: "tracker" });
                 cue(isUrgent ? "hazard" : "change", s);
                 if (s.spatialAudio && objects[0]) pingObject(objects[0], frame, { volume: isUrgent ? 0.11 : 0.065 });
                 setAnnouncement((a) => ({ text: change, n: a.n + 1 }));
                 lastSpokenRef.current = change;
                 if (s.speak) {
-                  speech.speak(change, { rate: voiceRate(s), volume: voiceVolume(s), voiceURI: s.voiceURI, interrupt: isUrgent });
+                  speech.speak(change, {
+                    rate: voiceRate(s),
+                    volume: voiceVolume(s),
+                    voiceURI: s.voiceURI,
+                    interrupt: isUrgent,
+                    queue: hasNew && !isUrgent,
+                  });
                 }
               }
             }
@@ -1060,7 +1068,11 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
           }
         }
       }
-      if (!cancelled) timer = setTimeout(tick, Math.max(0.6, getSettings().liveInterval) * 1000);
+      if (!cancelled) {
+        const elapsed = performance.now() - started;
+        const targetMs = Math.max(0.2, getSettings().liveInterval) * 1000;
+        timer = setTimeout(tick, Math.max(80, targetMs - elapsed));
+      }
     };
     tick();
     return () => {
