@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { classifyExpression, describeExpression, expressionShortLabel } from "./expressionLogic";
+import { classifyHeadMovement, describeHeadMovement, headShortLabel } from "./headPoseLogic";
 import { loadVisionTask, withQuietMediaPipeSync } from "./quietMediaPipe";
 
 const MODEL_URLS = [
@@ -9,9 +10,12 @@ const MODEL_URLS = [
   "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
 ];
 
-const FRAME_MS = 220; // ~4.5 FPS keeps CPU/GPU headroom for pose & hand tracking
+const FRAME_MS = 180; // ~5.5 FPS captures quick head nods/shakes cleanly while staying light
 const VOTE_WINDOW = 5;
+const HEAD_VOTE_WINDOW = 4;
 const ANNOUNCE_COOLDOWN_MS = 3800;
+const HEAD_STATIC_COOLDOWN_MS = 4200;
+const HEAD_DYNAMIC_COOLDOWN_MS = 3400;
 
 let facePromise = null;
 
@@ -38,19 +42,22 @@ async function loadFaceLandmarker() {
 }
 
 /**
- * Real-time facial expression tracker powered by MediaPipe FaceLandmarker blendshapes.
- * Captures smiling and angry expressions with temporal majority voting & cooldown gating.
+ * Real-time facial expression & head movement tracker powered by MediaPipe FaceLandmarker.
+ * Captures smiling/angry expressions (blendshapes) plus head turns, tilts, looking up/down,
+ * nodding, and head shaking (478 face landmarks) with temporal voting & cooldown gating.
  */
-export function useExpressionTracker({ enabled, videoRef, activeCamera, onExpression, onError }) {
+export function useExpressionTracker({ enabled, videoRef, activeCamera, onExpression, onHeadMove, onError }) {
   const [status, setStatus] = useState("off"); // off | loading | ready | error
-  const [expressionState, setExpressionState] = useState(null); // { faces: [...], expression, label, zone, spoken, confidence }
+  const [expressionState, setExpressionState] = useState(null);
   const onExpressionRef = useRef(onExpression);
+  const onHeadMoveRef = useRef(onHeadMove);
   const onErrorRef = useRef(onError);
 
   useEffect(() => {
     onExpressionRef.current = onExpression;
+    onHeadMoveRef.current = onHeadMove;
     onErrorRef.current = onError;
-  }, [onExpression, onError]);
+  }, [onExpression, onHeadMove, onError]);
 
   useEffect(() => {
     if (!enabled || !activeCamera) {
@@ -67,8 +74,12 @@ export function useExpressionTracker({ enabled, videoRef, activeCamera, onExpres
     let lastTs = 0;
     let lastVideoTime = -1;
     let votes = [];
+    let headVotes = [];
+    let headHistory = [];
     let lastSpoken = "";
     let lastSpokenAt = 0;
+    let lastHeadSpoken = "";
+    let lastHeadSpokenAt = 0;
     let warnedDetect = false;
 
     const start = async () => {
@@ -115,15 +126,32 @@ export function useExpressionTracker({ enabled, videoRef, activeCamera, onExpres
 
         const shapesList = res?.faceBlendshapes || [];
         const landmarksList = res?.faceLandmarks || [];
-        if (!shapesList.length) {
+        if (!shapesList.length && !landmarksList.length) {
           votes = [];
+          headVotes = [];
+          headHistory = [];
           setExpressionState(null);
           return;
         }
 
-        const faces = shapesList.map((shape, idx) =>
-          classifyExpression(shape?.categories || [], landmarksList[idx] || null)
-        );
+        const faceCount = Math.max(shapesList.length, landmarksList.length);
+        const faces = Array.from({ length: faceCount }, (_, idx) => {
+          const expr = classifyExpression(shapesList[idx]?.categories || [], landmarksList[idx] || null);
+          const head = classifyHeadMovement(
+            landmarksList[idx] || null,
+            idx === 0 ? headHistory : [],
+            now,
+            expr.zone
+          );
+          return { ...expr, head };
+        });
+
+        const primaryHead = faces[0]?.head;
+        if (primaryHead?.sample) {
+          headHistory.push(primaryHead.sample);
+          headHistory = headHistory.filter((s) => now - s.t <= 1600).slice(-12);
+        }
+
         // Prefer an active emotional expression (angry > smiling > neutral) as the primary highlight
         const primary =
           faces.find((f) => f.expression === "angry") ||
@@ -143,8 +171,29 @@ export function useExpressionTracker({ enabled, videoRef, activeCamera, onExpres
           }
         }
 
+        const rawHeadAction = primaryHead?.action || "centered";
+        let stableHead = rawHeadAction;
+        let headMaxCount = 1;
+        if (primaryHead?.dynamic) {
+          headVotes = [];
+        } else {
+          headVotes.push(rawHeadAction);
+          if (headVotes.length > HEAD_VOTE_WINDOW) headVotes.shift();
+          const hCounts = new Map();
+          for (const v of headVotes) hCounts.set(v, (hCounts.get(v) || 0) + 1);
+          headMaxCount = 0;
+          for (const [act, count] of hCounts.entries()) {
+            if (count > headMaxCount) {
+              headMaxCount = count;
+              stableHead = act;
+            }
+          }
+        }
+
         const label = expressionShortLabel(stableExpr);
         const spoken = describeExpression(stableExpr, primary.zone);
+        const headLabel = headShortLabel(stableHead);
+        const headSpoken = describeHeadMovement(stableHead, primary.zone);
 
         setExpressionState({
           faces,
@@ -153,7 +202,13 @@ export function useExpressionTracker({ enabled, videoRef, activeCamera, onExpres
           zone: primary.zone,
           confidence: primary.confidence,
           spoken,
+          headAction: stableHead,
+          headLabel,
+          headSpoken,
+          headDynamic: Boolean(primaryHead?.dynamic),
         });
+
+        const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
         if (
           (stableExpr === "smiling" || stableExpr === "angry") &&
@@ -170,7 +225,27 @@ export function useExpressionTracker({ enabled, videoRef, activeCamera, onExpres
             confidence: primary.confidence,
             spoken,
             urgent: stableExpr === "angry",
-            at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+            at,
+          });
+        }
+
+        const headCooldown = primaryHead?.dynamic ? HEAD_DYNAMIC_COOLDOWN_MS : HEAD_STATIC_COOLDOWN_MS;
+        const headConfirmed = primaryHead?.dynamic || headMaxCount >= 2;
+        if (
+          stableHead !== "centered" &&
+          headConfirmed &&
+          (stableHead !== lastHeadSpoken || now - lastHeadSpokenAt > 8000) &&
+          now - lastHeadSpokenAt >= headCooldown
+        ) {
+          lastHeadSpoken = stableHead;
+          lastHeadSpokenAt = now;
+          onHeadMoveRef.current?.({
+            action: stableHead,
+            label: headLabel,
+            zone: primary.zone,
+            spoken: headSpoken,
+            dynamic: Boolean(primaryHead?.dynamic),
+            at,
           });
         }
       };

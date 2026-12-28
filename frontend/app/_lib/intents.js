@@ -327,6 +327,13 @@ export function parseIntent(transcript) {
   if (/\b(turn on camera|open camera|use camera|go back to live|back to live)\b/.test(t)) return { action: "source_camera", confidence: 0.9 };
   if (/\b(upload photo|choose photo|open photo|pick photo|select image)\b/.test(t)) return { action: "source_upload", confidence: 0.9 };
 
+  // Head movement / pose queries ("are they nodding?", "is he shaking his head?", "head movement")
+  if (
+    /\b(nod|nodding|nodded|shaking (?:their |his |her )?head|shake head|head shake|head movement|head pose|turned (?:their |his |her )?head|looking up|looking down|tilted (?:their |his |her )?head|check head)\b/.test(t)
+  ) {
+    return { action: "head", confidence: 0.95 };
+  }
+
   // Facial expression queries ("are they smiling?", "is he angry?", "what is their mood?")
   if (
     /\b(smiling|smile|angry|mad|expression|mood|emotion|feeling|happy|upset|frowning|how (?:does|do) (?:he|she|they|the person) look|check expression|check mood)\b/.test(t)

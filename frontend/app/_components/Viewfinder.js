@@ -184,6 +184,11 @@ export default function Viewfinder({
                 {expressionState.label}
               </span>
             )}
+            {showVideo && expressionState?.headLabel && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#56b4e9] px-3 py-1 text-xs font-bold text-[#071426]">
+                {expressionState.headLabel}
+              </span>
+            )}
             {showVideo && activityChipText && (
               <span
                 className={cx(
