@@ -37,8 +37,8 @@ Point a camera (or choose a photo) and SceneVoice **detects & tracks objects** (
 
 ### 5. Gesture Input & Computer Graphics Upgrades
 - **MediaPipe webcam hand gestures (`G` key):** 21-point hand skeleton + hold-to-confirm radial ring rendered live on canvas with coarse eyes-free poses:
-  - Open palm (hold) → Stop voice
-  - Closed fist (hold) → Describe scene
+  - Closed fist (hold) → Capture & describe scene
+  - Open palm (hold) → **Resume live mode** after capture (or stop voice during live mode)
   - Victory (2 fingers) → Read text
   - Thumbs up → Repeat
   - Index finger up → Voice command

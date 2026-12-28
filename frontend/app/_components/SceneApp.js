@@ -133,6 +133,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   const poseStateRef = useRef(null);
   const pendingCommandRef = useRef(initialCommand);
   const greetedRef = useRef(false);
+  const gestureCaptureRef = useRef(false);
 
   const [source, setSource] = useState("camera");
   const [camera, setCamera] = useState({ state: "idle", error: null });
@@ -159,6 +160,9 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   const sample = SAMPLES.find((s) => s.id === sampleId) ?? SAMPLES[0];
   const still = source === "upload" ? uploaded : source === "sample" ? { url: sample.src, name: sample.label } : null;
   const activeCamera = source === "camera" && camera.state === "ready" && !pinned;
+  // Keep hand gesture tracking running even while a captured snapshot is pinned,
+  // so opening the palm after closing the fist can resume live mode immediately.
+  const gestureCameraActive = source === "camera" && camera.state === "ready";
 
   // ---- Output: speech, screen reader and status line ---------------------------
 
@@ -610,6 +614,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       say("Live tracking needs the camera. Switch to the camera first.", { tone: "warn" });
       return;
     }
+    gestureCaptureRef.current = false;
     setPinned(null);
     resetTracker();
     setLive(true);
@@ -688,8 +693,22 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   };
 
   const backToLive = () => {
+    gestureCaptureRef.current = false;
     setPinned(null);
     say(source === "camera" ? "Back to the live camera." : "Back to the current image.", { voice: true });
+  };
+
+  const resumeLiveFromGesture = () => {
+    if (source !== "camera" || camera.state !== "ready") return;
+    scanAbortRef.current?.abort();
+    scanAbortRef.current = null;
+    busyRef.current = false;
+    setBusy(false);
+    gestureCaptureRef.current = false;
+    setPinned(null);
+    resetTracker();
+    setLive(true);
+    say("Live mode resumed.", { status: "Live mode resumed via open palm." });
   };
 
   const rate = (helpful) => {
@@ -725,7 +744,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     }
     updateSettings({ gestures: next });
     cue("toggle", getSettings());
-    say(next ? "Hand gestures on. Open palm stops voice, closed fist describes, victory reads text." : "Hand gestures off.");
+    say(next ? "Hand gestures on. Close your fist to capture and describe, then open your palm to resume live mode." : "Hand gestures off.");
   };
 
   // ---- Unified NLU Intent Dispatcher (evaluates ALL n-best alternatives!) --------
@@ -876,14 +895,21 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   const { status: gestureStatus, gestureState } = useHandGestures({
     enabled: settings.gestures,
     videoRef,
-    activeCamera,
+    activeCamera: gestureCameraActive,
+    resumeLiveArmed: Boolean(pinned && source === "camera"),
     onGesture: (action, label) => {
       const h = handlersRef.current;
       cue("gesture", getSettings());
       setStatus({ tone: "ok", text: `Gesture: ${label}` });
-      if (action === "stop") h.stop();
-      else if (action === "describe") h.describe();
-      else if (action === "read_text") h.readText();
+      if (action === "resume_live") {
+        h.resumeLive();
+      } else if (action === "stop") {
+        if (gestureCaptureRef.current) h.resumeLive();
+        else h.stop();
+      } else if (action === "describe") {
+        gestureCaptureRef.current = true;
+        h.describe();
+      } else if (action === "read_text") h.readText();
       else if (action === "repeat") h.replay();
       else if (action === "voice") h.voice();
       else if (action === "toggle_live") h.toggleLive();
@@ -1043,6 +1069,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       loadFile,
       changeSource,
       backToLive,
+      resumeLive: resumeLiveFromGesture,
       togglePause,
       toggleVerbosity,
       verbosity: setVerbosity,

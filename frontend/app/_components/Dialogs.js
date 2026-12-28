@@ -46,8 +46,8 @@ export const VOICE_COMMANDS = [
 ];
 
 export const HAND_GESTURES = [
-  { pose: "Open palm (hold)", action: "Stop voice immediately" },
-  { pose: "Closed fist (hold)", action: "Describe scene" },
+  { pose: "Closed fist (hold)", action: "Capture & describe scene" },
+  { pose: "Open palm (hold)", action: "Resume live mode after capture (or stop voice)" },
   { pose: "Victory / 2 fingers", action: "Read detected text" },
   { pose: "Thumbs up", action: "Repeat last message" },
   { pose: "Index finger up", action: "Listen for voice command" },
