@@ -2,9 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { activityShortLabel, classifyPoseActivity, describeActivity } from "./activityLogic";
-import { withQuietMediaPipeAsync, withQuietMediaPipeSync } from "./quietMediaPipe";
+import { loadVisionTask, withQuietMediaPipeSync } from "./quietMediaPipe";
 
-const WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm";
 const MODEL_URLS = [
   "/models/pose_landmarker_lite.task",
   "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
@@ -18,30 +17,18 @@ let posePromise = null;
 
 async function loadPoseLandmarker() {
   if (!posePromise) {
-    posePromise = (async () => {
-      const vision = await import("@mediapipe/tasks-vision");
-      const fileset = await vision.FilesetResolver.forVisionTasks(WASM_URL);
-      let lastError = null;
-      for (const modelAssetPath of MODEL_URLS) {
-        for (const delegate of ["GPU", "CPU"]) {
-          try {
-            return await withQuietMediaPipeAsync(() =>
-              vision.PoseLandmarker.createFromOptions(fileset, {
-                baseOptions: { modelAssetPath, delegate },
-                runningMode: "VIDEO",
-                numPoses: 2,
-                minPoseDetectionConfidence: 0.5,
-                minPosePresenceConfidence: 0.5,
-                minTrackingConfidence: 0.45,
-              })
-            );
-          } catch (err) {
-            lastError = err;
-          }
-        }
-      }
-      throw lastError || new Error("Could not load pose landmarker model.");
-    })().catch((err) => {
+    posePromise = loadVisionTask({
+      modelUrls: MODEL_URLS,
+      create: (vision, fileset, { modelAssetPath, delegate }) =>
+        vision.PoseLandmarker.createFromOptions(fileset, {
+          baseOptions: { modelAssetPath, delegate },
+          runningMode: "VIDEO",
+          numPoses: 2,
+          minPoseDetectionConfidence: 0.5,
+          minPosePresenceConfidence: 0.5,
+          minTrackingConfidence: 0.45,
+        }),
+    }).catch((err) => {
       posePromise = null;
       throw err;
     });
@@ -83,13 +70,15 @@ export function useActivityTracker({ enabled, videoRef, activeCamera, onActivity
     let votes = [];
     let lastSpokenAction = "";
     let lastSpokenAt = 0;
+    let warnedDetect = false;
 
     const start = async () => {
       setStatus("loading");
       let landmarker;
       try {
         landmarker = await loadPoseLandmarker();
-      } catch {
+      } catch (err) {
+        console.warn("PoseLandmarker failed to load:", err);
         if (!cancelled) {
           setStatus("error");
           onErrorRef.current?.("Pose model unavailable (using fast pixel motion tracking instead).");
@@ -117,7 +106,11 @@ export function useActivityTracker({ enabled, videoRef, activeCamera, onActivity
         let res;
         try {
           res = withQuietMediaPipeSync(() => landmarker.detectForVideo(video, ts));
-        } catch {
+        } catch (err) {
+          if (!warnedDetect) {
+            warnedDetect = true;
+            console.warn("PoseLandmarker detectForVideo failed:", err);
+          }
           return;
         }
 

@@ -62,6 +62,8 @@ export function classifyExpression(blendshapes, landmarks = null) {
   const pressR = getScore(blendshapes, "mouthPressRight");
   const eyeSquintL = getScore(blendshapes, "eyeSquintLeft");
   const eyeSquintR = getScore(blendshapes, "eyeSquintRight");
+  const eyeWideL = getScore(blendshapes, "eyeWideLeft");
+  const eyeWideR = getScore(blendshapes, "eyeWideRight");
 
   const smileAvg = (smileL + smileR) / 2;
   const cheekAvg = (cheekL + cheekR) / 2;
@@ -70,15 +72,18 @@ export function classifyExpression(blendshapes, landmarks = null) {
   const noseSneer = (sneerL + sneerR) / 2;
   const mouthPress = (pressL + pressR) / 2;
   const eyeSquint = (eyeSquintL + eyeSquintR) / 2;
+  const eyeWide = (eyeWideL + eyeWideR) / 2;
 
   // Smile score boosted gently by cheek squint, damped if brows are strongly furrowed.
   const browPenalty = browDown > 0.55 ? 0.18 : 0;
   const smileScore = Math.max(0, Math.min(1, smileAvg + cheekAvg * 0.12 - browPenalty));
 
-  // Angry score anchored by furrowed brows, reinforced by frown, nose sneer, lip press, and squint.
+  // Angry score anchored by furrowed brows (with frown/sneer/press/squint) or wide-open eyes when not smiling.
   const squintBoost = browDown >= 0.22 ? eyeSquint * 0.08 : 0;
   const rawAngry = 0.55 * browDown + 0.2 * mouthFrown + 0.15 * noseSneer + 0.1 * mouthPress + squintBoost;
-  const angryScore = Math.max(0, Math.min(1, browDown >= 0.42 && smileAvg < 0.25 ? Math.max(rawAngry, browDown * 0.85) : rawAngry));
+  const angryBase = browDown >= 0.42 && smileAvg < 0.25 ? Math.max(rawAngry, browDown * 0.85) : rawAngry;
+  const wideEyeScore = smileAvg < 0.32 && eyeWide >= 0.38 ? Math.min(1, eyeWide * 1.1) : 0;
+  const angryScore = Math.max(0, Math.min(1, Math.max(angryBase, wideEyeScore)));
 
   const box = computeFaceBox(landmarks);
   const cx = box?.cx ?? 0.5;

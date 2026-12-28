@@ -52,3 +52,80 @@ export async function withQuietMediaPipeAsync(fn) {
     }
   }
 }
+
+export const MEDIAPIPE_WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm";
+
+let initChain = Promise.resolve();
+let visionPromise = null;
+let filesetPromise = null;
+
+/**
+ * Strictly serialize MediaPipe Tasks Vision initialization calls.
+ * @mediapipe/tasks-vision v1.5.0 reads and clears global self.ModuleFactory and
+ * self.Module inside createFromOptions(); concurrent calls from PoseLandmarker,
+ * FaceLandmarker, and GestureRecognizer race and can silently drop trackers.
+ */
+export function runMediaPipeInit(fn) {
+  const next = initChain.then(fn, fn);
+  initChain = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+export async function getMediaPipeVision() {
+  if (!visionPromise) {
+    visionPromise = import("@mediapipe/tasks-vision").catch((err) => {
+      visionPromise = null;
+      throw err;
+    });
+  }
+  return visionPromise;
+}
+
+export async function getVisionFileset(wasmUrl = MEDIAPIPE_WASM_URL) {
+  if (!filesetPromise) {
+    filesetPromise = getMediaPipeVision()
+      .then((vision) => vision.FilesetResolver.forVisionTasks(wasmUrl))
+      .catch((err) => {
+        filesetPromise = null;
+        throw err;
+      });
+  }
+  return filesetPromise;
+}
+
+/**
+ * Shared loader for PoseLandmarker, FaceLandmarker, and GestureRecognizer.
+ * Reuses one FilesetResolver, probes local /models/*.task paths to skip missing
+ * files without booting WASM, and serializes createFromOptions() calls.
+ */
+export async function loadVisionTask({ modelUrls, create, wasmUrl = MEDIAPIPE_WASM_URL }) {
+  const vision = await getMediaPipeVision();
+  const fileset = await getVisionFileset(wasmUrl);
+  let lastError = null;
+  for (const modelAssetPath of modelUrls) {
+    if (modelAssetPath.startsWith("/") && typeof fetch === "function") {
+      try {
+        const probe = await fetch(modelAssetPath, { method: "HEAD" });
+        if (probe.status === 404) continue;
+      } catch {
+        // Proceed if HEAD is blocked or offline.
+      }
+    }
+    for (const delegate of ["GPU", "CPU"]) {
+      try {
+        return await runMediaPipeInit(() =>
+          withQuietMediaPipeAsync(() => create(vision, fileset, { modelAssetPath, delegate }))
+        );
+      } catch (err) {
+        lastError = err;
+        const msg = String(err?.message || "");
+        if (/Failed to fetch model|\(404\)|404/i.test(msg)) break;
+      }
+    }
+  }
+  throw lastError || new Error("Could not load MediaPipe vision task.");
+}
+

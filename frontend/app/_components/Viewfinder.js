@@ -93,7 +93,9 @@ export default function Viewfinder({
         ? "Loading pose…"
         : activityStatus === "ready"
           ? "Activity ready"
-          : "";
+          : activityStatus === "error"
+            ? "Pose unavailable"
+            : "";
 
   return (
     <section aria-labelledby="viewfinder-title" className="card flex flex-col gap-3 p-3 sm:p-4">
@@ -188,9 +190,11 @@ export default function Viewfinder({
                   "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold",
                   poseState?.action === "fallen" || poseState?.action === "approaching"
                     ? "bg-danger text-danger-ink"
-                    : poseState?.label || motionState?.active
-                      ? "bg-iris text-[#0b1324]"
-                      : "bg-black/75 text-white"
+                    : activityStatus === "error" && !poseState?.label && !motionState?.active
+                      ? "bg-amber text-[#1f1300]"
+                      : poseState?.label || motionState?.active
+                        ? "bg-iris text-[#0b1324]"
+                        : "bg-black/75 text-white"
                 )}
               >
                 <Activity aria-hidden="true" className="h-3.5 w-3.5" />
