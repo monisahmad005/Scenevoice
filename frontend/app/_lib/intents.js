@@ -327,6 +327,13 @@ export function parseIntent(transcript) {
   if (/\b(turn on camera|open camera|use camera|go back to live|back to live)\b/.test(t)) return { action: "source_camera", confidence: 0.9 };
   if (/\b(upload photo|choose photo|open photo|pick photo|select image)\b/.test(t)) return { action: "source_upload", confidence: 0.9 };
 
+  // Facial expression queries ("are they smiling?", "is he angry?", "what is their mood?")
+  if (
+    /\b(smiling|smile|angry|mad|expression|mood|emotion|feeling|happy|upset|frowning|how (?:does|do) (?:he|she|they|the person) look|check expression|check mood)\b/.test(t)
+  ) {
+    return { action: "expression", confidence: 0.95 };
+  }
+
   // Activity / movement queries (answered instantly from real-time pose + motion + SceneTracker!)
   if (
     /\b(what is (?:that |the )?(?:person|guy|man|woman|someone|he|she|they) doing|what are they doing|what is happening|what just happened|any movement|is anyone moving|did someone move|who moved|is someone (?:walking|waving|coming|approaching|sitting|standing|bending|falling)|did anyone (?:move|fall|walk)|check activity|check movement|check motion|activity status|tell me what moved)\b/.test(t)

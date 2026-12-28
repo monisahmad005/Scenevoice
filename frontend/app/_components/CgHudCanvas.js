@@ -206,7 +206,50 @@ function drawHandOverlay(ctx, gestureState, destX, destY, destW, destH) {
   ctx.restore();
 }
 
-export default function CgHudCanvas({ overlay, hudMode = "all", highlight = null, findTarget = "", gestureState = null, poseState = null, motionState = null }) {
+function drawExpressionOverlay(ctx, expressionState, destX, destY, destW, destH) {
+  const faces = expressionState?.faces;
+  if (!faces?.length) return;
+  ctx.save();
+  for (const face of faces) {
+    if ((face.expression !== "smiling" && face.expression !== "angry") || !face.box) continue;
+    const { x, y, w, h } = face.box;
+    const rx = destX + x * destW;
+    const ry = destY + y * destH;
+    const rw = w * destW;
+    const rh = h * destH;
+    const color = face.expression === "angry" ? "#ff5c72" : "#2bc48a";
+    const pct = Math.round((face.confidence || 0) * 100);
+    const tag = `${face.label} · ${pct}%`;
+
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "rgba(0,0,0,0.55)";
+    ctx.beginPath();
+    ctx.roundRect(rx, ry, rw, rh, 12);
+    ctx.stroke();
+
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    ctx.roundRect(rx, ry, rw, rh, 12);
+    ctx.stroke();
+
+    ctx.font = `700 ${Math.max(12, Math.min(15, Math.round(destW / 46)))}px var(--font-sans), sans-serif`;
+    const pillW = Math.min(destW - 8, ctx.measureText(tag).width + 16);
+    const pillH = 24;
+    const pillY = ry - pillH - 6 < destY ? ry + rh + 6 : ry - pillH - 6;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.roundRect(rx, pillY, pillW, pillH, 7);
+    ctx.fill();
+    ctx.fillStyle = face.expression === "angry" ? "#ffffff" : "#04210f";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(tag, rx + 8, pillY + pillH / 2 + 0.5, pillW - 14);
+  }
+  ctx.restore();
+}
+
+export default function CgHudCanvas({ overlay, hudMode = "all", highlight = null, findTarget = "", gestureState = null, poseState = null, motionState = null, expressionState = null }) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
@@ -312,6 +355,9 @@ export default function CgHudCanvas({ overlay, hudMode = "all", highlight = null
       if (poseState?.poses?.length) {
         drawPoseOverlay(ctx, poseState, dx, dy, dw, dh);
       }
+      if (expressionState?.faces?.length) {
+        drawExpressionOverlay(ctx, expressionState, dx, dy, dw, dh);
+      }
       if (gestureState?.landmarks?.length) {
         drawHandOverlay(ctx, gestureState, dx, dy, dw, dh);
       }
@@ -321,7 +367,7 @@ export default function CgHudCanvas({ overlay, hudMode = "all", highlight = null
     const ro = new ResizeObserver(render);
     ro.observe(parent);
     return () => ro.disconnect();
-  }, [overlay, hudMode, highlight, findTarget, gestureState, poseState, motionState]);
+  }, [overlay, hudMode, highlight, findTarget, gestureState, poseState, motionState, expressionState]);
 
   return (
     <canvas
