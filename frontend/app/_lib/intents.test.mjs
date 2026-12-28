@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { isEchoOfSpeech, matchWakeWord, parseIntent, pickBestIntent } from "./intents.js";
 
-test("matchWakeWord detects exact, phonetic, and accent-misheard variants", () => {
+test("matchWakeWord detects hi scene voice, hey scenevoice, and accent-misheard variants", () => {
+  assert.equal(matchWakeWord("Hi Scene Voice").woke, true);
+  assert.equal(matchWakeWord("hi scenevoice").woke, true);
+  assert.equal(matchWakeWord("high scene voice describe ahead").command, "describe ahead");
+  assert.equal(matchWakeWord("hi seen voice read the text").command, "read the text");
+  assert.equal(matchWakeWord("hi sing boys").woke, true);
+  assert.equal(matchWakeWord("eye scene voice").woke, true);
   assert.equal(matchWakeWord("Hey SceneVoice").woke, true);
-  assert.equal(matchWakeWord("hey seen voice read the text").command, "read the text");
   assert.equal(matchWakeWord("hey seems voice describe ahead").woke, true);
-  assert.equal(matchWakeWord("hey sing boys").woke, true);
   assert.equal(matchWakeWord("his scene voice what is happening").command, "what is happening");
   assert.equal(matchWakeWord("hey c voice read this").woke, true);
   assert.equal(matchWakeWord("okay scene voice find my cup").command, "find my cup");
@@ -26,10 +30,12 @@ test("isEchoOfSpeech ignores short stop commands and detects TTS overlap", () =>
   assert.equal(isEchoOfSpeech("read the label", "A cup on your left, close to you."), false);
 });
 
-test("parseIntent understands natural blind-user speech, STT typos, and routes open questions to ask", () => {
+test("parseIntent understands natural blind-user speech, STT typos, sleep, and routes open questions to ask", () => {
   assert.equal(parseIntent("stop live").action, "live_off");
   assert.equal(parseIntent("stop life").action, "live_off");
   assert.equal(parseIntent("live on").action, "live_on");
+  assert.equal(parseIntent("go to sleep").action, "sleep");
+  assert.equal(parseIntent("standby").action, "sleep");
   assert.equal(parseIntent("discribe what am I looking at").action, "describe");
   assert.equal(parseIntent("tell me about this").action, "describe");
   assert.equal(parseIntent("what is that person doing").action, "activity");
@@ -44,12 +50,11 @@ test("parseIntent understands natural blind-user speech, STT typos, and routes o
   assert.equal(parseIntent("quieter please").action, "volume");
   assert.equal(parseIntent("track movement").action, "tracking_on");
   assert.equal(parseIntent("stop tracking").action, "tracking_off");
-  // Natural multi-word question routes directly to grounded VLM Q&A
   assert.equal(parseIntent("is he holding a blue bag").action, "ask");
   assert.equal(parseIntent("what color is that chair").action, "ask");
 });
 
 test("pickBestIntent chooses the strongest n-best SpeechRecognition alternative", () => {
-  const best = pickBestIntent(["hello nice day", "hey scenevoice", "read text"]);
+  const best = pickBestIntent(["hello nice day", "hi scene voice", "read text"]);
   assert.equal(best.action, "read_text");
 });

@@ -14,7 +14,7 @@ export const SHORTCUTS = [
   { keys: ["S", "Esc"], action: "Stop the voice" },
   { keys: ["L"], action: "Turn live object tracking on or off" },
   { keys: ["T"], action: "Turn pose & activity tracking on or off" },
-  { keys: ["W"], action: "Turn 'Hey SceneVoice' wake word on or off" },
+  { keys: ["W"], action: "Turn 'Hi Scene Voice' wake word on or off" },
   { keys: ["G"], action: "Turn camera hand gestures on or off" },
   { keys: ["E"], action: "Play 3D spatial audio sweep" },
   { keys: ["O"], action: "Switch brief and detailed results" },
@@ -26,7 +26,7 @@ export const SHORTCUTS = [
 ];
 
 export const VOICE_COMMANDS = [
-  "Hey SceneVoice",
+  "Hi Scene Voice",
   "what's happening / what is that person doing",
   "did someone move",
   "tell me what's around me",
@@ -41,6 +41,7 @@ export const VOICE_COMMANDS = [
   "live on / stop live",
   "tracking on / stop tracking",
   "gestures on / off",
+  "go to sleep / standby",
   "repeat / stop / help",
 ];
 
@@ -136,7 +137,7 @@ export function SettingsDialog({ open, onClose }) {
         <Group title="Wake word, activity & gestures">
           <Switch
             label="Hands-free wake word"
-            description="Continuously listens for 'Hey SceneVoice' (fuzzy phonetic matching for accents)."
+            description="Continuously listens for 'Hi Scene Voice' (fuzzy phonetic matching for accents)."
             checked={settings.wakeWord}
             onChange={(wakeWord) => updateSettings({ wakeWord })}
           />
@@ -166,7 +167,7 @@ export function SettingsDialog({ open, onClose }) {
               type="text"
               value={settings.wakePhrase}
               onChange={(e) => updateSettings({ wakePhrase: e.target.value })}
-              placeholder="hey scenevoice"
+              placeholder="hi scene voice"
               className="min-h-12 rounded-2xl border border-line bg-surface-2 px-3 font-semibold text-fg"
             />
           </div>
@@ -396,7 +397,7 @@ export function HelpDialog({ open, onClose, onSpeakHelp }) {
             <h3 id="voice-title" className="mb-3 flex items-center gap-2 font-bold text-fg">
               <Mic aria-hidden="true" className="h-5 w-5 text-accent" /> Natural voice commands
             </h3>
-            <p className="mb-2 text-sm text-fg-2">Say “Hey SceneVoice …” anytime (or press V), including natural questions:</p>
+            <p className="mb-2 text-sm text-fg-2">Say “Hi Scene Voice …” anytime (or press V), including natural questions:</p>
             <ul className="flex flex-wrap gap-1.5">
               {VOICE_COMMANDS.map((command) => (
                 <li key={command} className="rounded-full bg-surface-2 px-2.5 py-1 text-xs font-semibold text-fg">
@@ -436,7 +437,7 @@ export function WelcomeDialog({ open, onStart, onClose }) {
   const settings = useSettings();
   const steps = [
     { icon: Camera, title: "Point & Track", text: "Tracks people, movement, waving, sitting, and hazards in real time." },
-    { icon: Mic, title: "Speak naturally", text: "Say “Hey SceneVoice” anytime — even natural questions like “what is that person doing?”" },
+    { icon: Mic, title: "Speak naturally", text: "Say “Hi Scene Voice” anytime — even natural questions like “what is that person doing?”" },
     { icon: Ear, title: "Listen in 3D", text: "Hear immediate stereo depth alerts, text, and grounded scene answers." },
   ];
   return (

@@ -161,7 +161,7 @@ export default function ControlDock(props) {
                       ? `Hearing: “${wakeInterim}”`
                       : wakeLastHeard
                         ? `Last heard: “${wakeLastHeard}”`
-                        : "Mic ready — say “Hey SceneVoice” followed by a command."}
+                        : "Mic ready — say “Hi Scene Voice” followed by a command."}
             </span>
           </div>
         )}

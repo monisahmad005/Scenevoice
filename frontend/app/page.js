@@ -1,5 +1,5 @@
-import SceneApp from "./_components/SceneApp";
+import AppShell from "./_components/AppShell";
 
 export default function Home() {
-  return <SceneApp />;
+  return <AppShell />;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { CircleHelp, Ear, MicOff, Settings2 } from "lucide-react";
+import { CircleHelp, Ear, MicOff, Power, Settings2 } from "lucide-react";
 import { Dot, IconButton, cx } from "./ui";
 
 export function LogoMark({ className = "h-10 w-10" }) {
@@ -35,7 +35,7 @@ export function serviceSummary(health) {
   return { tone: "ok", text: "Ready", detail: "All vision models loaded" };
 }
 
-export default function TopBar({ health, wakeState, micLevel = 0, onToggleWake, onHelp, onSettings }) {
+export default function TopBar({ health, wakeState, micLevel = 0, onToggleWake, onSleep, onHelp, onSettings }) {
   const summary = serviceSummary(health);
   const isAwake = wakeState === "awake";
   const isListening = wakeState === "listening";
@@ -58,7 +58,7 @@ export default function TopBar({ health, wakeState, micLevel = 0, onToggleWake, 
         <button
           type="button"
           onClick={onToggleWake}
-          title="Click to toggle always-on 'Hey SceneVoice' wake word"
+          title="Click to toggle always-on 'Hi Scene Voice' wake word"
           className={cx(
             "hidden items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-bold transition-colors sm:inline-flex",
             isAwake
@@ -86,7 +86,7 @@ export default function TopBar({ health, wakeState, micLevel = 0, onToggleWake, 
             {isAwake
               ? "Listening for command…"
               : isListening
-                ? "Say “Hey SceneVoice”"
+                ? "Say “Hi Scene Voice”"
                 : isError
                   ? "Mic blocked — click to retry"
                   : "Enable wake word"}
@@ -102,6 +102,7 @@ export default function TopBar({ health, wakeState, micLevel = 0, onToggleWake, 
         <span>{summary.text}</span>
       </div>
 
+      {onSleep && <IconButton icon={Power} label="Return to microphone screen (say sleep)" onClick={onSleep} />}
       <IconButton icon={CircleHelp} label="Help and keyboard shortcuts (?)" onClick={onHelp} />
       <IconButton icon={Settings2} label="Settings" onClick={onSettings} />
     </header>

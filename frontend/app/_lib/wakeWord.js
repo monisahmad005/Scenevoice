@@ -17,7 +17,16 @@ const ECHO_COOLDOWN_MS = 250;
  *   - Fast 120 ms auto-restart on Chrome's 60 s idle disconnects
  *   - Real-time AudioContext RMS mic meter so users can confirm the mic hears them
  */
-export function useWakeWord({ enabled, wakePhrase = "hey scenevoice", lang = "en-GB", onWake, onCommand, onError }) {
+export function useWakeWord({
+  enabled,
+  wakePhrase = "hi scene voice",
+  lang = "en-GB",
+  retryKey = 0,
+  startDelayMs = 0,
+  onWake,
+  onCommand,
+  onError,
+}) {
   const [state, setState] = useState("off"); // off | listening | awake | error | unsupported
   const [lastHeard, setLastHeard] = useState("");
   const [interim, setInterim] = useState("");
@@ -259,14 +268,27 @@ export function useWakeWord({ enabled, wakePhrase = "hey scenevoice", lang = "en
       if (!stoppedRef.current && enabledRef.current) scheduleRestart(false);
     };
 
-    try {
-      recognition.start();
-    } catch {
-      scheduleRestart(true);
+    let startTimer = null;
+    if (startDelayMs > 0) {
+      startTimer = setTimeout(() => {
+        if (stoppedRef.current || !enabledRef.current) return;
+        try {
+          recognition.start();
+        } catch {
+          scheduleRestart(true);
+        }
+      }, startDelayMs);
+    } else {
+      try {
+        recognition.start();
+      } catch {
+        scheduleRestart(true);
+      }
     }
 
     return () => {
       stoppedRef.current = true;
+      clearTimeout(startTimer);
       clearTimeout(restartTimerRef.current);
       clearTimeout(awakeTimerRef.current);
       try {
@@ -275,7 +297,7 @@ export function useWakeWord({ enabled, wakePhrase = "hey scenevoice", lang = "en
         // ignore
       }
     };
-  }, [enabled, lang, enterAwake, exitAwake]);
+  }, [enabled, lang, retryKey, startDelayMs, enterAwake, exitAwake]);
 
   return { state, lastHeard, interim, micLevel, triggerAwake: enterAwake };
 }

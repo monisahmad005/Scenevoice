@@ -4,6 +4,25 @@
 // ---- Text normalization & phonetic helpers ------------------------------------------
 
 const DEFAULT_WAKE_ALIASES = [
+  "hi scene voice",
+  "hi scenevoice",
+  "hi seen voice",
+  "hi seems voice",
+  "hi sin voice",
+  "hi sing voice",
+  "hi sing boys",
+  "hi seen boys",
+  "hi scene boys",
+  "hi seam voice",
+  "hi see voice",
+  "hi c voice",
+  "hi sim voice",
+  "hi say voice",
+  "high scene voice",
+  "high scenevoice",
+  "high seen voice",
+  "high sin voice",
+  "eye scene voice",
   "hey scenevoice",
   "hey scene voice",
   "hey seen voice",
@@ -19,8 +38,6 @@ const DEFAULT_WAKE_ALIASES = [
   "hey sim voice",
   "hey say voice",
   "his scene voice",
-  "hi scenevoice",
-  "hi scene voice",
   "hello scenevoice",
   "hello scene voice",
   "hay scene voice",
@@ -42,7 +59,7 @@ const DEFAULT_WAKE_ALIASES = [
   "say voice",
 ];
 
-const GREETINGS = new Set(["hey", "hi", "hay", "hello", "ok", "okay", "yo", "his", "a", "he"]);
+const GREETINGS = new Set(["hi", "high", "eye", "hey", "hay", "hello", "ok", "okay", "yo", "his", "a", "he"]);
 
 function normalize(text) {
   return String(text || "")
@@ -256,6 +273,11 @@ export function parseIntent(transcript) {
 
   // Audio sweep
   if (/\b(sweep|sonar|scan audio|sound map|audio map|stereo scan|ping)\b/.test(t)) return { action: "sweep", confidence: 0.95 };
+
+  // Return to mic-only wake screen ("go to sleep", "standby", "lock app")
+  if (/\b(go to sleep|sleep mode|sleep|standby|lock app|lock scenevoice|hide screen|back to mic|return to mic|close app)\b/.test(t)) {
+    return { action: "sleep", confidence: 0.96 };
+  }
 
   // Speech transport
   if (/\b(resume|continue|unpause|keep going|go on)\b/.test(t)) return { action: "resume", confidence: 0.95 };
