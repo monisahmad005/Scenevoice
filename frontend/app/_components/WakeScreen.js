@@ -37,8 +37,6 @@ export default function WakeScreen({ onActivate }) {
     onError: (msg) => setErrorMsg(msg),
   });
 
-  // Unlock microphone on first user tap/keypress if browser blocked auto-start;
-  // otherwise let manual tap/Enter/Space start SceneVoice immediately.
   const handleMicClick = () => {
     if (wake.state === "error" || wake.state === "off") {
       setErrorMsg("");
@@ -78,7 +76,11 @@ export default function WakeScreen({ onActivate }) {
       ? "Tap the microphone to start"
       : activated
         ? "Starting…"
-        : "Say “Hi Scene Voice”";
+        : wake.meterDisabled
+          ? "Listening (speech-only) — say “Hi Scene Voice”"
+          : "Say “Hi Scene Voice”";
+
+  const heardText = wake.interim || wake.lastHeard;
 
   const ariaLabel = isError
     ? "Microphone blocked. Tap to allow microphone access, then say Hi Scene Voice."
@@ -90,7 +92,6 @@ export default function WakeScreen({ onActivate }) {
     <main className="relative flex min-h-dvh w-full flex-col items-center justify-center overflow-hidden bg-bg px-6">
       <div className="relative flex flex-col items-center justify-center gap-8">
         <div className="relative grid place-items-center">
-          {/* Outer audio-reactive halo */}
           <span
             aria-hidden="true"
             className="pointer-events-none absolute h-44 w-44 rounded-full bg-accent/15 transition-transform duration-150 sm:h-52 sm:w-52"
@@ -99,7 +100,6 @@ export default function WakeScreen({ onActivate }) {
               opacity: isListening ? 0.5 + wake.micLevel * 0.5 : 0.2,
             }}
           />
-          {/* Inner pulse ring */}
           <span
             aria-hidden="true"
             className={`pointer-events-none absolute h-44 w-44 rounded-full border-2 transition-transform duration-100 sm:h-52 sm:w-52 ${
@@ -107,7 +107,6 @@ export default function WakeScreen({ onActivate }) {
             }`}
             style={{ transform: `scale(${ringScale})` }}
           />
-          {/* Main centered microphone button */}
           <button
             type="button"
             onClick={handleMicClick}
@@ -140,9 +139,10 @@ export default function WakeScreen({ onActivate }) {
           {statusText}
         </p>
 
-        {wake.interim && !activated && (
-          <p aria-hidden="true" className="max-w-md truncate text-center text-sm font-medium text-fg-3">
-            “{wake.interim}”
+        {/* Minimal single-line feedback showing what SpeechRecognition actually heard or why it failed */}
+        {!activated && (wake.sttError || heardText) && (
+          <p className={`max-w-md truncate text-center text-sm font-medium ${wake.sttError ? "text-amber" : "text-fg-3"}`}>
+            {wake.sttError || `Heard: “${heardText}”`}
           </p>
         )}
 

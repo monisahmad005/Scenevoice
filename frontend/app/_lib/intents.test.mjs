@@ -9,6 +9,12 @@ test("matchWakeWord detects hi scene voice, hey scenevoice, and accent-misheard 
   assert.equal(matchWakeWord("hi seen voice read the text").command, "read the text");
   assert.equal(matchWakeWord("hi sing boys").woke, true);
   assert.equal(matchWakeWord("eye scene voice").woke, true);
+  assert.equal(matchWakeWord("hi seen wise").woke, true);
+  assert.equal(matchWakeWord("hi scene boss").woke, true);
+  assert.equal(matchWakeWord("hi seen was").woke, true);
+  assert.equal(matchWakeWord("ice in voice").woke, true);
+  assert.equal(matchWakeWord("hi invois").woke, true);
+  assert.equal(matchWakeWord("i seen voice").woke, true);
   assert.equal(matchWakeWord("Hey SceneVoice").woke, true);
   assert.equal(matchWakeWord("hey seems voice describe ahead").woke, true);
   assert.equal(matchWakeWord("his scene voice what is happening").command, "what is happening");
@@ -16,6 +22,8 @@ test("matchWakeWord detects hi scene voice, hey scenevoice, and accent-misheard 
   assert.equal(matchWakeWord("okay scene voice find my cup").command, "find my cup");
   assert.equal(matchWakeWord("hey assistant describe").woke, true);
   assert.equal(matchWakeWord("good morning everyone").woke, false);
+  assert.equal(matchWakeWord("what time is it").woke, false);
+  assert.equal(matchWakeWord("hello my friend").woke, false);
 });
 
 test("matchWakeWord supports custom wake phrases fuzzily", () => {

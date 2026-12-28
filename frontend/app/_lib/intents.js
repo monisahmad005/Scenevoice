@@ -13,19 +13,46 @@ const DEFAULT_WAKE_ALIASES = [
   "hi sing boys",
   "hi seen boys",
   "hi scene boys",
+  "hi seen wise",
+  "hi scene wise",
+  "hi sin wise",
+  "hi seen boss",
+  "hi scene boss",
+  "hi seen was",
+  "hi scene was",
+  "hi seen choice",
+  "hi scene choice",
+  "hi seen vice",
+  "hi scene vice",
   "hi seam voice",
   "hi see voice",
   "hi c voice",
+  "hi c boys",
   "hi sim voice",
   "hi say voice",
+  "hi saint voice",
+  "hi same voice",
+  "hi in voice",
+  "hi invois",
+  "his in voice",
+  "is in voice",
+  "ice in voice",
+  "i seen voice",
+  "i scene voice",
+  "i sing voice",
   "high scene voice",
   "high scenevoice",
   "high seen voice",
+  "high seen wise",
+  "high scene wise",
   "high sin voice",
+  "high scene boys",
   "eye scene voice",
   "hey scenevoice",
   "hey scene voice",
   "hey seen voice",
+  "hey seen wise",
+  "hey scene wise",
   "hey seems voice",
   "hey sin voice",
   "hey sing voice",
@@ -54,12 +81,16 @@ const DEFAULT_WAKE_ALIASES = [
   "sin voice",
   "scene boys",
   "seen boys",
+  "scene boss",
+  "seen boss",
+  "seen wise",
+  "scene wise",
   "seems voice",
   "sing voice",
   "say voice",
 ];
 
-const GREETINGS = new Set(["hi", "high", "eye", "hey", "hay", "hello", "ok", "okay", "yo", "his", "a", "he"]);
+const GREETINGS = new Set(["hi", "high", "eye", "i", "hey", "hay", "hello", "ok", "okay", "yo", "his", "is", "a", "he"]);
 
 function normalize(text) {
   return String(text || "")
@@ -87,7 +118,7 @@ function repairStt(text) {
     .replace(/\bretume\b|\bresum\b/g, "resume")
     .replace(/\bstop life\b|\blife off\b/g, "live off")
     .replace(/\blife on\b|\blife mode\b/g, "live on")
-    .replace(/\bseen voice\b|\bsin voice\b|\bscene boys\b|\bseen boys\b|\bseems voice\b|\bsing voice\b|\bc voice\b|\bsay voice\b/g, "scenevoice")
+    .replace(/\bseen voice\b|\bsin voice\b|\bscene boys\b|\bseen boys\b|\bseems voice\b|\bsing voice\b|\bc voice\b|\bsay voice\b|\bseen wise\b|\bscene wise\b|\bseen boss\b|\bscene boss\b/g, "scenevoice")
     .replace(/\bscene voice\b/g, "scenevoice")
     .replace(/\bhazers?\b|\bhazart\b/g, "hazards")
     .replace(/\breed\b|\bred (?:the |this |that )?(?:text|sign|label|box|paper|medicine)\b/g, (m) => m.replace(/^(reed|red)/, "read"))
@@ -106,8 +137,8 @@ function phoneticKey(str) {
     .replace(/[bp]/g, "b")
     .replace(/[dt]/g, "t")
     .replace(/[gkq]/g, "k")
+    .replace(/oi|oy|ou|oo|o/g, "u")
     .replace(/ey|ee|ea|ie|ei|i|y/g, "i")
-    .replace(/oo|ou|u/g, "u")
     .replace(/ng/g, "n")
     .replace(/(.)\1+/g, "$1");
 }
@@ -162,12 +193,11 @@ function buildWakeTargets(customPhrase) {
  * Checks if a transcript contains the wake word using exact aliases AND
  * phonetic + Levenshtein fuzzy matching for South Asian/British/US accents and STT typos.
  */
-export function matchWakeWord(transcript, customPhrase = "hey scenevoice") {
+export function matchWakeWord(transcript, customPhrase = "hi scene voice") {
   const norm = normalize(transcript);
   if (!norm) return { woke: false, command: "", phrase: "", score: 0 };
 
   const candidates = buildWakeTargets(customPhrase);
-  // 1. Exact alias substring match (fastest, highest precision)
   for (const phrase of candidates) {
     const pattern = new RegExp(`(?:^|\\s)${escapeRegex(phrase)}(?:\\s+(.*))?$`, "i");
     const match = pattern.exec(norm);
@@ -176,13 +206,15 @@ export function matchWakeWord(transcript, customPhrase = "hey scenevoice") {
     }
   }
 
-  // 2. Fuzzy phonetic sliding-window match against the core wake word(s)
   const coreRaw = normalize(customPhrase).replace(/^(hey|hi|ok|okay|hello)\s+/, "").trim() || "scenevoice";
   const corePhonetic = phoneticKey(coreRaw);
-  const coreTargets = coreRaw === "scenevoice" ? [corePhonetic, phoneticKey("scene voice"), phoneticKey("assistant")] : [corePhonetic];
+  const isDefault = coreRaw === "scenevoice" || coreRaw === "scene voice";
+  const coreTargets = isDefault
+    ? [corePhonetic, phoneticKey("scene voice"), phoneticKey("seen wise"), phoneticKey("assistant")]
+    : [corePhonetic];
   const tokens = norm.split(" ");
 
-  for (let i = 0; i < Math.min(tokens.length, 4); i += 1) {
+  for (let i = 0; i < Math.min(tokens.length, 10); i += 1) {
     const startIdx = GREETINGS.has(tokens[i]) && i + 1 < tokens.length ? i + 1 : i;
     for (const span of [1, 2]) {
       if (startIdx + span > tokens.length) continue;
@@ -192,8 +224,7 @@ export function matchWakeWord(transcript, customPhrase = "hey scenevoice") {
       const chunkPhon = phoneticKey(chunk);
       for (const target of coreTargets) {
         const score = similarity(chunkPhon, target);
-        // Require stronger match if there was no greeting word like "hey" / "ok"
-        const threshold = hasGreeting ? 0.68 : 0.78;
+        const threshold = hasGreeting ? 0.66 : 0.78;
         if (score >= threshold) {
           const rest = tokens.slice(startIdx + span).join(" ").trim();
           const matched = tokens.slice(i, startIdx + span).join(" ");

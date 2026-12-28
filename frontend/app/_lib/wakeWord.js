@@ -6,16 +6,16 @@ import { clearSpeechEcho, getSpeechEchoInfo } from "./speech";
 
 const COMMAND_WINDOW_MS = 8000;
 const ECHO_COOLDOWN_MS = 250;
+const STITCH_WINDOW_MS = 2200; // stitch slow pauses like "hi scene" ... "voice"
+const CONFLICT_RELEASE_MS = 5500; // auto-release passive RMS meter if voice arrives but STT never responds
 
 /**
- * Always-on hands-free Wake Word listener with live mic-level diagnostics.
- * Key fixes over v3.0:
- *   - Fuzzy phonetic wake matching across Pakistani/British/Indian/US English accents
- *   - Immune to Chrome's stuck speechSynthesis.speaking bug
- *   - Clears echo memory immediately on wake so follow-up commands are never swallowed
- *   - Sends ALL SpeechRecognition alternatives (n-best) to the NLU dispatcher
- *   - Fast 120 ms auto-restart on Chrome's 60 s idle disconnects
- *   - Real-time AudioContext RMS mic meter so users can confirm the mic hears them
+ * Always-on hands-free Wake Word listener with self-healing SpeechRecognition:
+ *   - Instantiates a fresh SpeechRecognition object on every restart (fixes Chrome dead-loop bug)
+ *   - Falls back from unsupported locales (e.g. en-PK) to en-US automatically
+ *   - Surfaces real STT errors ("network", "service-not-allowed", etc.) instead of hiding them
+ *   - Auto-releases passive getUserMedia meter if Windows/Bluetooth driver conflicts with STT
+ *   - Stitches short split utterances ("hi scene" -> "voice") within 2.2 s
  */
 export function useWakeWord({
   enabled,
@@ -31,6 +31,9 @@ export function useWakeWord({
   const [lastHeard, setLastHeard] = useState("");
   const [interim, setInterim] = useState("");
   const [micLevel, setMicLevel] = useState(0);
+  const [sttActive, setSttActive] = useState(false);
+  const [sttError, setSttError] = useState("");
+  const [meterDisabled, setMeterDisabled] = useState(false);
 
   const enabledRef = useRef(enabled);
   const phraseRef = useRef(wakePhrase);
@@ -41,9 +44,13 @@ export function useWakeWord({
   const awakeTimerRef = useRef(null);
   const recognitionRef = useRef(null);
   const restartTimerRef = useRef(null);
-  const errorBackoffRef = useRef(150);
+  const errorBackoffRef = useRef(200);
   const stoppedRef = useRef(false);
   const lastWakeFireRef = useRef(0);
+  const lastResultAtRef = useRef(0);
+  const activeVoiceSinceRef = useRef(0);
+  const prevShortUtteranceRef = useRef({ text: "", at: 0 });
+  const activeLangRef = useRef(lang === "auto" ? "" : lang);
 
   useEffect(() => {
     enabledRef.current = enabled;
@@ -53,8 +60,12 @@ export function useWakeWord({
     onErrorRef.current = onError;
   }, [enabled, wakePhrase, onWake, onCommand, onError]);
 
+  useEffect(() => {
+    activeLangRef.current = lang === "auto" ? "" : lang;
+  }, [lang]);
+
   const enterAwake = useCallback(() => {
-    clearSpeechEcho(); // never drop the user's very next command as echo
+    clearSpeechEcho();
     awakeUntilRef.current = performance.now() + COMMAND_WINDOW_MS;
     setState("awake");
     setInterim("");
@@ -71,9 +82,10 @@ export function useWakeWord({
     if (enabledRef.current && !stoppedRef.current) setState("listening");
   }, []);
 
-  // Optional live RMS mic meter (visual confirmation that mic actually picks up voice)
+  // Passive RMS mic meter (uses unprocessed audio so Windows/Bluetooth drivers are less likely to fight STT).
+  // Automatically releases itself if voice energy is detected for >5.5 s with zero SpeechRecognition results.
   useEffect(() => {
-    if (!enabled || typeof window === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+    if (!enabled || meterDisabled || typeof window === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       const t = setTimeout(() => setMicLevel(0), 0);
       return () => clearTimeout(t);
     }
@@ -84,7 +96,7 @@ export function useWakeWord({
     let lastDraw = 0;
 
     navigator.mediaDevices
-      .getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false })
+      .getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, video: false })
       .then((s) => {
         if (cancelled) {
           s.getTracks().forEach((t) => t.stop());
@@ -112,12 +124,22 @@ export function useWakeWord({
             sum += v * v;
           }
           const rms = Math.sqrt(sum / bins.length);
-          setMicLevel(Math.min(1, rms * 5.2));
+          const level = Math.min(1, rms * 5.2);
+          setMicLevel(level);
+
+          // Conflict watchdog: if loud voice keeps arriving with zero STT transcripts ever received,
+          // release getUserMedia so SpeechRecognition gets exclusive access to the mic!
+          if (level > 0.16 && lastResultAtRef.current === 0) {
+            if (!activeVoiceSinceRef.current) activeVoiceSinceRef.current = now;
+            else if (now - activeVoiceSinceRef.current > CONFLICT_RELEASE_MS) {
+              setMeterDisabled(true);
+            }
+          }
         };
         rafId = requestAnimationFrame(tick);
       })
       .catch(() => {
-        // SpeechRecognition will surface permission errors directly
+        // SpeechRecognition surfaces permission errors directly
       });
 
     return () => {
@@ -126,9 +148,9 @@ export function useWakeWord({
       stream?.getTracks().forEach((t) => t.stop());
       ctx?.close?.().catch(() => {});
     };
-  }, [enabled]);
+  }, [enabled, meterDisabled, retryKey]);
 
-  // Continuous SpeechRecognition wake-word & command loop
+  // Self-healing continuous SpeechRecognition loop (fresh instance on every restart!)
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (!enabled) {
@@ -143,6 +165,7 @@ export function useWakeWord({
       recognitionRef.current = null;
       const t = setTimeout(() => {
         setState("off");
+        setSttActive(false);
         setInterim("");
       }, 0);
       return () => clearTimeout(t);
@@ -150,141 +173,180 @@ export function useWakeWord({
 
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!Recognition) {
-      const t = setTimeout(() => setState("unsupported"), 0);
+      const t = setTimeout(() => {
+        setState("unsupported");
+        setSttError("Use Google Chrome or Microsoft Edge for voice wake word.");
+      }, 0);
       return () => clearTimeout(t);
     }
 
     stoppedRef.current = false;
-    const recognition = new Recognition();
-    recognition.lang = lang === "auto" ? navigator.language || "en-GB" : lang;
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.maxAlternatives = 5;
-    recognitionRef.current = recognition;
+    lastResultAtRef.current = 0;
+    activeVoiceSinceRef.current = 0;
 
-    const scheduleRestart = (isError = false) => {
+    const scheduleRestart = (isError = false, customDelay = null) => {
       if (stoppedRef.current || !enabledRef.current) return;
       clearTimeout(restartTimerRef.current);
-      const delay = isError ? errorBackoffRef.current : 120;
-      if (isError) errorBackoffRef.current = Math.min(3000, errorBackoffRef.current * 1.6);
+      const delay = customDelay ?? (isError ? errorBackoffRef.current : 180);
+      if (isError && customDelay == null) errorBackoffRef.current = Math.min(3000, errorBackoffRef.current * 1.5);
       restartTimerRef.current = setTimeout(() => {
         if (stoppedRef.current || !enabledRef.current) return;
-        try {
-          recognition.start();
-        } catch {
-          // already starting/active
-        }
+        spawnRecognition();
       }, delay);
     };
 
-    recognition.onstart = () => {
-      errorBackoffRef.current = 150;
-      if (performance.now() < awakeUntilRef.current) setState("awake");
-      else setState("listening");
-    };
+    const spawnRecognition = () => {
+      if (stoppedRef.current || !enabledRef.current) return;
+      try {
+        recognitionRef.current?.abort();
+      } catch {
+        // ignore
+      }
 
-    recognition.onresult = (event) => {
-      for (let i = event.resultIndex; i < event.results.length; i += 1) {
-        const result = event.results[i];
-        const alternatives = [...result].map((alt) => (alt.transcript || "").trim()).filter(Boolean);
-        const top = alternatives[0] || "";
-        if (!top) continue;
+      const recognition = new Recognition();
+      recognition.lang = activeLangRef.current || navigator.language || "en-US";
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 5;
+      recognitionRef.current = recognition;
 
-        const now = performance.now();
-        const echo = getSpeechEchoInfo();
-        const inEchoWindow = echo.speaking || now - echo.endedAt < ECHO_COOLDOWN_MS;
-        const lowerTop = top.toLowerCase();
-        const isAwake = now < awakeUntilRef.current;
+      recognition.onstart = () => {
+        errorBackoffRef.current = 200;
+        setSttActive(true);
+        setSttError("");
+        if (performance.now() < awakeUntilRef.current) setState("awake");
+        else setState("listening");
+      };
 
-        // Always allow direct barge-in ("stop", "quiet", "pause") or the wake word itself!
-        const wakeHit = alternatives
-          .map((alt) => matchWakeWord(alt, phraseRef.current))
-          .find((m) => m.woke);
+      recognition.onresult = (event) => {
+        lastResultAtRef.current = performance.now();
+        setSttError("");
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const result = event.results[i];
+          const alternatives = [...result].map((alt) => (alt.transcript || "").trim()).filter(Boolean);
+          const top = alternatives[0] || "";
+          if (!top) continue;
 
-        if (inEchoWindow && !wakeHit) {
-          const isBargeIn = /\b(stop|quiet|silence|pause)\b/.test(lowerTop) && top.split(/\s+/).length <= 3;
-          if (isBargeIn) {
-            setLastHeard(top);
-            setInterim("");
-            onCommandRef.current?.([top]);
-            return;
+          const now = performance.now();
+          const echo = getSpeechEchoInfo();
+          const inEchoWindow = echo.speaking || now - echo.endedAt < ECHO_COOLDOWN_MS;
+          const lowerTop = top.toLowerCase();
+          const isAwake = now < awakeUntilRef.current;
+
+          // Build stitched candidates (e.g. previous "hi scene" + current "voice")
+          const prev = prevShortUtteranceRef.current;
+          const canStitch = prev.text && now - prev.at <= STITCH_WINDOW_MS;
+          const expanded = canStitch ? [...alternatives, ...alternatives.map((a) => `${prev.text} ${a}`)] : alternatives;
+
+          const wakeHit = expanded
+            .map((alt) => matchWakeWord(alt, phraseRef.current))
+            .find((m) => m.woke);
+
+          if (inEchoWindow && !wakeHit) {
+            const isBargeIn = /\b(stop|quiet|silence|pause)\b/.test(lowerTop) && top.split(/\s+/).length <= 3;
+            if (isBargeIn) {
+              setLastHeard(top);
+              setInterim("");
+              onCommandRef.current?.([top]);
+              return;
+            }
+            if (isEchoOfSpeech(top, echo.lastText)) continue;
           }
-          if (isEchoOfSpeech(top, echo.lastText)) continue;
-        }
 
-        if (!result.isFinal) {
-          setInterim(top);
-          // Instant wake chime as soon as interim text hits the wake word (with debounce)
-          if (wakeHit && !wakeHit.command && !isAwake && now - lastWakeFireRef.current > 1200) {
-            lastWakeFireRef.current = now;
-            setLastHeard(top);
-            enterAwake();
-            onWakeRef.current?.();
+          if (!result.isFinal) {
+            setInterim(top);
+            if (wakeHit && !wakeHit.command && !isAwake && now - lastWakeFireRef.current > 1100) {
+              lastWakeFireRef.current = now;
+              prevShortUtteranceRef.current = { text: "", at: 0 };
+              setLastHeard(top);
+              enterAwake();
+              onWakeRef.current?.();
+            }
+            continue;
           }
-          continue;
-        }
 
-        setInterim("");
-        setLastHeard(top);
+          setInterim("");
+          setLastHeard(top);
 
-        if (wakeHit) {
-          if (wakeHit.command && wakeHit.command.length >= 2) {
+          if (wakeHit) {
+            prevShortUtteranceRef.current = { text: "", at: 0 };
+            if (wakeHit.command && wakeHit.command.length >= 2) {
+              exitAwake();
+              const cmds = expanded
+                .map((alt) => matchWakeWord(alt, phraseRef.current).command)
+                .filter(Boolean);
+              onCommandRef.current?.(cmds.length ? cmds : [wakeHit.command]);
+            } else if (now - lastWakeFireRef.current > 900) {
+              lastWakeFireRef.current = now;
+              enterAwake();
+              onWakeRef.current?.();
+            }
+          } else if (isAwake) {
+            prevShortUtteranceRef.current = { text: "", at: 0 };
             exitAwake();
-            const cmds = alternatives
-              .map((alt) => matchWakeWord(alt, phraseRef.current).command)
-              .filter(Boolean);
-            onCommandRef.current?.(cmds.length ? cmds : [wakeHit.command]);
-          } else if (now - lastWakeFireRef.current > 900) {
-            lastWakeFireRef.current = now;
-            enterAwake();
-            onWakeRef.current?.();
+            onCommandRef.current?.(alternatives);
+          } else if (top.split(/\s+/).length <= 3) {
+            prevShortUtteranceRef.current = { text: top, at: now };
+          } else {
+            prevShortUtteranceRef.current = { text: "", at: 0 };
           }
-        } else if (isAwake) {
-          exitAwake();
-          onCommandRef.current?.(alternatives);
         }
-      }
-    };
+      };
 
-    recognition.onerror = (event) => {
-      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-        stoppedRef.current = true;
-        setState("error");
-        onErrorRef.current?.("Microphone access is blocked. Click the mic icon in your browser address bar, allow it, then press W.");
-        return;
-      }
-      if (event.error === "audio-capture") {
-        stoppedRef.current = true;
-        setState("error");
-        onErrorRef.current?.("No microphone was found. Connect a mic or use keyboard/touch controls.");
-        return;
-      }
-      if (event.error !== "no-speech" && event.error !== "aborted") {
+      recognition.onerror = (event) => {
+        const code = event.error;
+        if (code === "not-allowed" || code === "service-not-allowed") {
+          stoppedRef.current = true;
+          setSttActive(false);
+          setState("error");
+          const msg = "Microphone access is blocked. Allow microphone permission in your browser, then tap the mic.";
+          setSttError(msg);
+          onErrorRef.current?.(msg);
+          return;
+        }
+        if (code === "audio-capture") {
+          stoppedRef.current = true;
+          setSttActive(false);
+          setState("error");
+          const msg = "No microphone could be captured by speech recognition.";
+          setSttError(msg);
+          onErrorRef.current?.(msg);
+          return;
+        }
+        if (code === "language-not-supported" && activeLangRef.current !== "en-US") {
+          // Automatically fall back to widely supported en-US
+          activeLangRef.current = "en-US";
+          setSttError("Accent unsupported — switched to en-US.");
+          scheduleRestart(true, 150);
+          return;
+        }
+        if (code === "network") {
+          setSttActive(false);
+          setSttError("Speech service network error — check internet (or use Chrome/Edge).");
+          scheduleRestart(true, 1500);
+          return;
+        }
+        if (code === "no-speech" || code === "aborted") {
+          return;
+        }
+        setSttError(`Speech error: ${code}`);
         scheduleRestart(true);
-      }
-    };
+      };
 
-    recognition.onend = () => {
-      if (!stoppedRef.current && enabledRef.current) scheduleRestart(false);
-    };
+      recognition.onend = () => {
+        if (recognitionRef.current !== recognition) return;
+        setSttActive(false);
+        if (!stoppedRef.current && enabledRef.current) scheduleRestart(false);
+      };
 
-    let startTimer = null;
-    if (startDelayMs > 0) {
-      startTimer = setTimeout(() => {
-        if (stoppedRef.current || !enabledRef.current) return;
-        try {
-          recognition.start();
-        } catch {
-          scheduleRestart(true);
-        }
-      }, startDelayMs);
-    } else {
       try {
         recognition.start();
       } catch {
-        scheduleRestart(true);
+        scheduleRestart(true, 350);
       }
-    }
+    };
+
+    const startTimer = setTimeout(spawnRecognition, Math.max(0, startDelayMs));
 
     return () => {
       stoppedRef.current = true;
@@ -292,12 +354,13 @@ export function useWakeWord({
       clearTimeout(restartTimerRef.current);
       clearTimeout(awakeTimerRef.current);
       try {
-        recognition.abort();
+        recognitionRef.current?.abort();
       } catch {
         // ignore
       }
+      recognitionRef.current = null;
     };
-  }, [enabled, lang, retryKey, startDelayMs, enterAwake, exitAwake]);
+  }, [enabled, lang, retryKey, startDelayMs, meterDisabled, enterAwake, exitAwake]);
 
-  return { state, lastHeard, interim, micLevel, triggerAwake: enterAwake };
+  return { state, lastHeard, interim, micLevel, sttActive, sttError, meterDisabled, triggerAwake: enterAwake };
 }
