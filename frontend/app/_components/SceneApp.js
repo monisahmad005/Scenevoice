@@ -1314,10 +1314,8 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
             onToggleActivity={toggleActivity}
             gesturesEnabled={settings.gestures}
             onToggleGestures={toggleGestures}
-            onSweep={playSweep}
             findTarget={findTarget}
             onClearFind={clearFind}
-            onAsk={(q) => describe({ question: q })}
             verbosity={settings.verbosity}
             onVerbosity={setVerbosity}
           />
