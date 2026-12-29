@@ -24,12 +24,13 @@ test("estimateHeadPose reports centered face near zero", () => {
 });
 
 test("classifyHeadMovement detects static head turns, looking up/down, and tilt", () => {
-  assert.equal(classifyHeadMovement(makeFace({ noseX: 0.42 }), [], 1000).action, "turned_left");
-  assert.equal(classifyHeadMovement(makeFace({ noseX: 0.58 }), [], 1000).action, "turned_right");
+  // Unmirrored camera: image-left (noseX < 0.5, rollDeg < 0) is the facing person's right.
+  assert.equal(classifyHeadMovement(makeFace({ noseX: 0.42 }), [], 1000).action, "turned_right");
+  assert.equal(classifyHeadMovement(makeFace({ noseX: 0.58 }), [], 1000).action, "turned_left");
   assert.equal(classifyHeadMovement(makeFace({ noseY: 0.44 }), [], 1000).action, "looking_up");
   assert.equal(classifyHeadMovement(makeFace({ noseY: 0.6 }), [], 1000).action, "looking_down");
-  assert.equal(classifyHeadMovement(makeFace({ rollDeg: -24 }), [], 1000).action, "tilted_left");
-  assert.equal(classifyHeadMovement(makeFace({ rollDeg: 24 }), [], 1000).action, "tilted_right");
+  assert.equal(classifyHeadMovement(makeFace({ rollDeg: -24 }), [], 1000).action, "tilted_right");
+  assert.equal(classifyHeadMovement(makeFace({ rollDeg: 24 }), [], 1000).action, "tilted_left");
 });
 
 test("classifyHeadMovement detects nodding and shaking sequences", () => {

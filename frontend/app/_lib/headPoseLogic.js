@@ -147,12 +147,14 @@ export function classifyHeadMovement(landmarks, history = [], now = 0, zone = "c
   }
 
   if (action === "centered") {
-    if (pose.yaw <= -0.26) action = "turned_left";
-    else if (pose.yaw >= 0.26) action = "turned_right";
+    // Facing the unmirrored camera, the person's right is image-left (negative yaw/roll),
+    // and their left is image-right (positive yaw/roll). Keep raw yaw/pitch for the HUD arrow.
+    if (pose.yaw <= -0.26) action = "turned_right";
+    else if (pose.yaw >= 0.26) action = "turned_left";
     else if (pose.pitch <= -0.18) action = "looking_up";
     else if (pose.pitch >= 0.2) action = "looking_down";
-    else if (pose.rollDeg <= -18) action = "tilted_left";
-    else if (pose.rollDeg >= 18) action = "tilted_right";
+    else if (pose.rollDeg <= -18) action = "tilted_right";
+    else if (pose.rollDeg >= 18) action = "tilted_left";
   }
 
   return {
