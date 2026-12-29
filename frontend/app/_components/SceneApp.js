@@ -738,8 +738,15 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     say("Back to the live camera.", { voice: true });
   };
 
-  const resumeLiveFromGesture = () => {
-    if (camera.state !== "ready") return;
+  const resumeLiveFromGesture = (via = "open palm") => {
+    if (camera.state !== "ready") {
+      if (via === "voice") {
+        autoLiveRef.current = true;
+        startCamera();
+        say("Turning on the camera to resume live mode.");
+      }
+      return;
+    }
     scanAbortRef.current?.abort();
     scanAbortRef.current = null;
     busyRef.current = false;
@@ -748,7 +755,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     setPinned(null);
     resetTracker();
     setLive(true);
-    say("Live mode resumed.", { status: "Live mode resumed via open palm." });
+    say("Live mode resumed.", { status: `Live mode resumed via ${via}.` });
   };
 
   const rate = (helpful) => {
@@ -820,7 +827,10 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
         h.replay();
         break;
       case "resume":
-        speech.resume();
+        h.resume?.();
+        break;
+      case "resume_live":
+        h.resumeLive?.("voice");
         break;
       case "pause":
         speech.pause();
@@ -1129,6 +1139,11 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       startCamera: () => startCamera(),
       backToLive,
       resumeLive: resumeLiveFromGesture,
+      resume: () => {
+        if (paused) speech.resume();
+        else if (pinned || !live) resumeLiveFromGesture("voice");
+        else speech.resume();
+      },
       togglePause,
       toggleVerbosity,
       verbosity: setVerbosity,

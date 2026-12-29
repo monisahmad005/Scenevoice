@@ -39,7 +39,7 @@ export const VOICE_COMMANDS = [
   "volume up / volume down / louder / quieter",
   "slower / faster",
   "audio sweep",
-  "live on / stop live",
+  "live on / stop live / scene voice resume",
   "tracking on / stop tracking",
   "gestures on / off",
   "scene voice shut down / go to sleep",
