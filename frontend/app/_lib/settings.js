@@ -23,7 +23,7 @@ export const DEFAULT_SETTINGS = {
   wakeWord: true, // always-on hands-free "Hi Scene Voice" listener
   wakePhrase: "hi scene voice",
   activityTracking: true, // real-time MediaPipe pose + offline pixel motion tracker
-  gestures: false, // MediaPipe camera hand gestures
+  gestures: true, // MediaPipe camera hand gestures (ON by default)
   touchGestures: true, // double-tap / swipe controls on viewfinder
   hudMode: "all", // all | boxes | depth | off
   showBoxes: true, // kept synced with hudMode for backwards compatibility
@@ -46,6 +46,10 @@ function load() {
     // Migrate legacy 1.0 s default once so existing browsers get faster live object recognition.
     if (!saved.liveIntervalFastV1 && Number(saved.liveInterval) === 1) {
       state.liveInterval = DEFAULT_SETTINGS.liveInterval;
+    }
+    // Migrate legacy gestures: false default once so existing browsers start with gestures ON.
+    if (!saved.gesturesDefaultOnV1 && saved.gestures === false) {
+      state.gestures = true;
     }
     if (!saved.theme) state.theme = document.documentElement.dataset.theme || DEFAULT_SETTINGS.theme;
   } catch {

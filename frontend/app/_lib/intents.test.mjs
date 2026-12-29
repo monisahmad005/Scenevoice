@@ -60,6 +60,13 @@ test("parseIntent understands natural blind-user speech, STT typos, sleep, and r
   assert.equal(parseIntent("how many people").value, "people");
   assert.equal(parseIntent("speak louder").action, "volume");
   assert.equal(parseIntent("quieter please").action, "volume");
+  assert.deepEqual(parseIntent("volume up"), { action: "volume", value: 0.2, confidence: 0.95 });
+  assert.deepEqual(parseIntent("volume down"), { action: "volume", value: -0.2, confidence: 0.95 });
+  assert.equal(parseIntent("turn the volume up").value, 0.2);
+  assert.equal(parseIntent("turn down the volume").value, -0.2);
+  assert.deepEqual(parseIntent("too quiet"), { action: "volume", value: 0.2, confidence: 0.95 });
+  assert.deepEqual(parseIntent("max volume"), { action: "volume_set", value: 1.0, confidence: 0.96 });
+  assert.deepEqual(parseIntent("set volume to 50 percent"), { action: "volume_set", value: 0.5, confidence: 0.96 });
   assert.equal(parseIntent("track movement").action, "tracking_on");
   assert.equal(parseIntent("stop tracking").action, "tracking_off");
   assert.equal(parseIntent("is he holding a blue bag").action, "ask");

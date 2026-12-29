@@ -310,17 +310,28 @@ export function parseIntent(transcript) {
     return { action: "sleep", confidence: 0.96 };
   }
 
+  // Volume & speed (kept above speech transport so "too quiet" isn't swallowed by "quiet" -> stop)
+  if (/\b(max|full|maximum)\s+volume\b|\bvolume\s+(?:to\s+)?(?:max|full|maximum)\b/.test(t)) return { action: "volume_set", value: 1.0, confidence: 0.96 };
+  if (/\b(min|minimum|lowest)\s+volume\b|\bvolume\s+(?:to\s+)?(?:min|minimum|lowest)\b/.test(t)) return { action: "volume_set", value: 0.1, confidence: 0.96 };
+  const volSetMatch = /\b(?:set\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?\b/.exec(t);
+  if (volSetMatch) {
+    const pct = Number(volSetMatch[1]);
+    if (pct >= 0 && pct <= 100) return { action: "volume_set", value: Math.max(0.1, Math.min(1, pct / 100)), confidence: 0.96 };
+  }
+  if (/\b(volume\s+(?:up|app|higher)|turn\s+(?:the\s+)?volume\s+up|turn\s+up\s+(?:the\s+)?volume|raise\s+(?:the\s+)?volume|increase\s+(?:the\s+)?volume|make\s+(?:it\s+|the\s+volume\s+)?louder|louder|speak up|talk louder|too quiet)\b/.test(t)) {
+    return { action: "volume", value: 0.2, confidence: 0.95 };
+  }
+  if (/\b(volume\s+(?:down|lower)|turn\s+(?:the\s+)?volume\s+down|turn\s+down\s+(?:the\s+)?volume|lower\s+(?:the\s+)?volume|decrease\s+(?:the\s+)?volume|make\s+(?:it\s+|the\s+volume\s+)?quieter|quieter|softer|too loud)\b/.test(t)) {
+    return { action: "volume", value: -0.2, confidence: 0.95 };
+  }
+  if (/\b(slower|slow down|speak slower|talk slower|too fast)\b/.test(t)) return { action: "slower", confidence: 0.95 };
+  if (/\b(faster|speed up|speak faster|talk faster|too slow)\b/.test(t)) return { action: "faster", confidence: 0.95 };
+
   // Speech transport
   if (/\b(resume|continue|unpause|keep going|go on)\b/.test(t)) return { action: "resume", confidence: 0.95 };
   if (/\b(pause|hold on|wait a second|wait a moment)\b/.test(t)) return { action: "pause", confidence: 0.95 };
   if (/\b(stop talking|stop speaking|be quiet|quiet please|stop|quiet|silence|mute|shut up|cancel)\b/.test(t)) return { action: "stop", confidence: 0.95 };
   if (/\b(repeat|say that again|say again|again please|again|pardon|come again|what did you say)\b/.test(t)) return { action: "repeat", confidence: 0.95 };
-
-  // Volume & speed
-  if (/\b(louder|speak up|talk louder|volume up|increase volume|too quiet)\b/.test(t)) return { action: "volume", value: 0.2, confidence: 0.95 };
-  if (/\b(quieter|softer|volume down|decrease volume|too loud|lower volume)\b/.test(t)) return { action: "volume", value: -0.2, confidence: 0.95 };
-  if (/\b(slower|slow down|speak slower|talk slower|too fast)\b/.test(t)) return { action: "slower", confidence: 0.95 };
-  if (/\b(faster|speed up|speak faster|talk faster|too slow)\b/.test(t)) return { action: "faster", confidence: 0.95 };
 
   // Camera & source
   if (/\b(switch camera|flip camera|front camera|back camera|rear camera|other camera|selfie camera|change camera)\b/.test(t)) return { action: "switch_camera", confidence: 0.95 };

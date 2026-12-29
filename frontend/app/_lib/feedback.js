@@ -41,14 +41,14 @@ function tone(frequencies, { duration = 0.1, type = "sine", gap = 0.08, volume =
 }
 
 const PATTERNS = {
-  capture: () => tone([740], { duration: 0.07, type: "triangle" }),
-  success: () => tone([523.25, 783.99], { duration: 0.14 }),
-  change: () => tone([987.77], { duration: 0.08, type: "triangle", volume: 0.05 }),
-  error: () => tone([329.63, 246.94], { duration: 0.2, gap: 0.14 }),
-  toggle: () => tone([880], { duration: 0.05, type: "triangle", volume: 0.05 }),
-  wake: () => tone([587.33, 880, 1174.66], { duration: 0.09, gap: 0.06, type: "sine", volume: 0.08 }),
-  gesture: () => tone([659.25, 987.77], { duration: 0.08, gap: 0.055, type: "triangle", volume: 0.065 }),
-  hazard: () => tone([440, 440, 587.33], { duration: 0.09, gap: 0.11, type: "sawtooth", volume: 0.045 }),
+  capture: (scale) => tone([740], { duration: 0.07, type: "triangle", volume: 0.07 * scale }),
+  success: (scale) => tone([523.25, 783.99], { duration: 0.14, volume: 0.07 * scale }),
+  change: (scale) => tone([987.77], { duration: 0.08, type: "triangle", volume: 0.05 * scale }),
+  error: (scale) => tone([329.63, 246.94], { duration: 0.2, gap: 0.14, volume: 0.07 * scale }),
+  toggle: (scale) => tone([880], { duration: 0.05, type: "triangle", volume: 0.05 * scale }),
+  wake: (scale) => tone([587.33, 880, 1174.66], { duration: 0.09, gap: 0.06, type: "sine", volume: 0.08 * scale }),
+  gesture: (scale) => tone([659.25, 987.77], { duration: 0.08, gap: 0.055, type: "triangle", volume: 0.065 * scale }),
+  hazard: (scale) => tone([440, 440, 587.33], { duration: 0.09, gap: 0.11, type: "sawtooth", volume: 0.045 * scale }),
 };
 
 const VIBRATIONS = {
@@ -64,7 +64,8 @@ const VIBRATIONS = {
 
 export function cue(kind, settings) {
   if (typeof window === "undefined") return;
-  if (settings?.earcons !== false) PATTERNS[kind]?.();
+  const volScale = Math.max(0.1, Math.min(1, settings?.volume ?? 1));
+  if (settings?.earcons !== false) PATTERNS[kind]?.(volScale);
   if (settings?.haptics !== false && navigator.vibrate) {
     try {
       navigator.vibrate(VIBRATIONS[kind] ?? 10);
