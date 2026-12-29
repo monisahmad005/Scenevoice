@@ -124,6 +124,7 @@ function repairStt(text) {
     .replace(/\breed\b|\bred (?:the |this |that )?(?:text|sign|label|box|paper|medicine)\b/g, (m) => m.replace(/^(reed|red)/, "read"))
     .replace(/\bfine (?:my |the |a )?(cup|bottle|phone|door|chair|person|bag|book|exit|keys?|glasses|laptop)\b/g, "find $1")
     .replace(/\bsweet\b(?=\s|$)/g, "sweep")
+    .replace(/\bshut\s+town\b|\bshot\s+down\b|\bshat\s+down\b/g, "shut down")
     .replace(/\bloud er\b/g, "louder");
 }
 
@@ -304,6 +305,13 @@ export function parseIntent(transcript) {
 
   // Audio sweep
   if (/\b(sweep|sonar|scan audio|sound map|audio map|stereo scan|ping)\b/.test(t)) return { action: "sweep", confidence: 0.95 };
+
+  // Shut down SceneVoice (stops camera & tracking and returns to mic wake screen)
+  if (
+    /\b(shut\s*down(?:\s+(?:scenevoice|scene voice|app))?|(?:scenevoice|scene voice)\s+shut\s*down|power\s+(?:off|down)(?:\s+(?:scenevoice|scene voice|app))?|turn\s+off\s+(?:scenevoice|scene voice|the\s+app|app)|close\s+(?:scenevoice|scene voice)|exit\s+(?:scenevoice|scene voice|the\s+app|app)|quit\s+(?:scenevoice|scene voice|the\s+app|app))\b/.test(t)
+  ) {
+    return { action: "shutdown", confidence: 0.98 };
+  }
 
   // Return to mic-only wake screen ("go to sleep", "standby", "lock app")
   if (/\b(go to sleep|sleep mode|sleep|standby|lock app|lock scenevoice|hide screen|back to mic|return to mic|close app)\b/.test(t)) {

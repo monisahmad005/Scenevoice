@@ -44,6 +44,13 @@ test("parseIntent understands natural blind-user speech, STT typos, sleep, and r
   assert.equal(parseIntent("live on").action, "live_on");
   assert.equal(parseIntent("go to sleep").action, "sleep");
   assert.equal(parseIntent("standby").action, "sleep");
+  assert.equal(parseIntent("scene voice shut down").action, "shutdown");
+  assert.equal(parseIntent("shut down scene voice").action, "shutdown");
+  assert.equal(parseIntent("shut down").action, "shutdown");
+  assert.equal(parseIntent("shutdown").action, "shutdown");
+  assert.equal(parseIntent("shot down").action, "shutdown");
+  assert.equal(parseIntent("power off").action, "shutdown");
+  assert.equal(matchWakeWord("scene voice shut down").command, "shut down");
   assert.equal(parseIntent("discribe what am I looking at").action, "describe");
   assert.equal(parseIntent("tell me about this").action, "describe");
   assert.equal(parseIntent("what is that person doing").action, "activity");

@@ -42,7 +42,7 @@ export const VOICE_COMMANDS = [
   "live on / stop live",
   "tracking on / stop tracking",
   "gestures on / off",
-  "go to sleep / standby",
+  "scene voice shut down / go to sleep",
   "repeat / stop / help",
 ];
 

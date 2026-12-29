@@ -909,6 +909,9 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       case "sleep":
         h.sleep?.();
         break;
+      case "shutdown":
+        h.shutdown?.();
+        break;
       default:
         h.say(`I heard “${raw}”. Try asking what is happening, describe, read text, find cup, or any question.`, { tone: "warn" });
     }
@@ -1149,8 +1152,20 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       executeIntent,
       sleep: () => {
         speech.stop();
+        scanAbortRef.current?.abort();
         stopCamera();
         setLive(false);
+        onSleep?.();
+      },
+      shutdown: () => {
+        const s = getSettings();
+        scanAbortRef.current?.abort();
+        stopCamera();
+        setLive(false);
+        cue("toggle", s);
+        if (s.speak) {
+          speech.speak("Shutting down.", { rate: voiceRate(s), volume: voiceVolume(s), voiceURI: s.voiceURI, interrupt: true });
+        }
         onSleep?.();
       },
       getActiveResult: () => (live && liveOverlay ? liveOverlay : result),

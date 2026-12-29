@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { cue } from "../_lib/feedback";
+import { pickBestIntent } from "../_lib/intents";
 import { getSettings, useSettings } from "../_lib/settings";
 import { useWakeWord } from "../_lib/wakeWord";
 import { Mic, MicOff } from "lucide-react";
@@ -33,7 +34,11 @@ export default function WakeScreen({ onActivate }) {
     lang: settings.speechLang || "en-GB",
     retryKey,
     onWake: () => activate(null),
-    onCommand: (alternatives) => activate(alternatives),
+    onCommand: (alternatives) => {
+      const action = pickBestIntent(alternatives).action;
+      if (action === "shutdown" || action === "sleep") return;
+      activate(alternatives);
+    },
     onError: (msg) => setErrorMsg(msg),
   });
 
