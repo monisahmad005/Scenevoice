@@ -20,7 +20,6 @@ export const SHORTCUTS = [
   { keys: ["O"], action: "Switch brief and detailed results" },
   { keys: ["V"], action: "Give a voice command (no wake word needed)" },
   { keys: ["C"], action: "Switch front and back camera" },
-  { keys: ["U"], action: "Choose a photo" },
   { keys: ["H"], action: "Hear the help" },
   { keys: ["?"], action: "Open this help" },
 ];

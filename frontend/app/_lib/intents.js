@@ -336,7 +336,6 @@ export function parseIntent(transcript) {
   // Camera & source
   if (/\b(switch camera|flip camera|front camera|back camera|rear camera|other camera|selfie camera|change camera)\b/.test(t)) return { action: "switch_camera", confidence: 0.95 };
   if (/\b(turn on camera|open camera|use camera|go back to live|back to live)\b/.test(t)) return { action: "source_camera", confidence: 0.9 };
-  if (/\b(upload photo|choose photo|open photo|pick photo|select image)\b/.test(t)) return { action: "source_upload", confidence: 0.9 };
 
   // Head movement / pose queries ("are they nodding?", "is he shaking his head?", "head movement")
   if (

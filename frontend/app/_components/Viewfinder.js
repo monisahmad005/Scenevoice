@@ -1,23 +1,8 @@
 "use client";
 
-import { useState } from "react";
-import { Activity, Camera, CameraOff, Hand, ImagePlus, Images, Layers, Loader2, RefreshCw, SwitchCamera, Upload, Video } from "lucide-react";
+import { Activity, Camera, CameraOff, Hand, Layers, Loader2, RefreshCw, SwitchCamera, Video } from "lucide-react";
 import CgHudCanvas from "./CgHudCanvas";
 import { GhostButton, IconButton, PrimaryButton, Segmented, cx } from "./ui";
-
-export const SAMPLES = [
-  { id: "street", label: "City street", src: "/samples/street.jpg" },
-  { id: "people", label: "Two people", src: "/samples/people.jpg" },
-  { id: "exit", label: "Exit sign", src: "/samples/exit_sign.svg" },
-  { id: "pharmacy", label: "Medicine label", src: "/samples/medicine.svg" },
-  { id: "bus", label: "Bus stop sign", src: "/samples/bus_stop.svg" },
-];
-
-const SOURCE_OPTIONS = [
-  { value: "camera", label: "Camera", icon: Camera },
-  { value: "upload", label: "Photo", icon: Upload },
-  { value: "sample", label: "Samples", icon: Images },
-];
 
 const HUD_OPTIONS = [
   { value: "all", label: "All" },
@@ -39,14 +24,11 @@ function Corners() {
 }
 
 export default function Viewfinder({
-  source,
-  onSourceChange,
   videoRef,
   imgRef,
   camera,
   onRetryCamera,
   onSwitchCamera,
-  still,
   frozen,
   onBackToLive,
   overlay,
@@ -63,23 +45,16 @@ export default function Viewfinder({
   touchHandlers,
   busy,
   live,
-  sampleId,
-  onPickSample,
-  onUploadClick,
-  onFiles,
-  onImageLoad,
 }) {
-  const [dragging, setDragging] = useState(false);
-  const showVideo = source === "camera" && !frozen;
-  const displayUrl = frozen?.url ?? (source === "camera" ? null : still?.url);
-  const cameraProblem = source === "camera" && camera.state === "error" && !frozen;
+  const showVideo = !frozen;
+  const displayUrl = frozen?.url ?? null;
+  const cameraProblem = camera.state === "error" && !frozen;
 
   const chip = (() => {
-    if (frozen) return { text: source === "camera" ? "Captured frame" : "Earlier scan", tone: "bg-iris text-[#0b1324]" };
+    if (frozen) return { text: "Captured frame", tone: "bg-iris text-[#0b1324]" };
     if (findTarget) return { text: `Finding: ${findTarget}`, tone: "bg-amber text-[#1f1300]", dot: true };
-    if (source === "camera" && live) return { text: "Live tracking", tone: "bg-danger text-danger-ink", dot: true };
-    if (source === "camera" && camera.state === "ready") return { text: "Camera on", tone: "bg-black/70 text-white", dot: true };
-    if (still?.name) return { text: still.name, tone: "bg-black/70 text-white" };
+    if (live) return { text: "Live tracking", tone: "bg-danger text-danger-ink", dot: true };
+    if (camera.state === "ready") return { text: "Camera on", tone: "bg-black/70 text-white", dot: true };
     return null;
   })();
 
@@ -100,33 +75,22 @@ export default function Viewfinder({
   return (
     <section aria-labelledby="viewfinder-title" className="card flex flex-col gap-3 p-3 sm:p-4">
       <h2 id="viewfinder-title" className="sr-only">
-        Image source, graphics overlay and preview
+        Live camera preview and graphics overlay
       </h2>
       <div className="flex flex-wrap items-center gap-2">
-        <Segmented label="Image source" value={source} onChange={onSourceChange} options={SOURCE_OPTIONS} size="sm" className="flex-1 sm:flex-none" />
-        <div className="ml-auto flex items-center gap-2">
-          {source === "camera" && camera.state === "ready" && (
+        <span className="inline-flex items-center gap-2 rounded-xl bg-surface-2 px-3 py-1.5 text-sm font-bold text-fg">
+          <Camera aria-hidden="true" className="h-4 w-4 text-accent" />
+          Camera
+        </span>
+        {camera.state === "ready" && (
+          <div className="ml-auto flex items-center gap-2">
             <IconButton icon={SwitchCamera} label="Switch between front and back camera (C)" onClick={onSwitchCamera} />
-          )}
-          {source === "upload" && <IconButton icon={ImagePlus} label="Choose another photo (U)" onClick={onUploadClick} />}
-        </div>
+          </div>
+        )}
       </div>
 
       <div
-        className={cx(
-          "relative aspect-[4/3] w-full touch-pan-y select-none overflow-hidden rounded-2xl bg-black sm:aspect-video",
-          dragging && "ring-4 ring-accent"
-        )}
-        onDragOver={(event) => {
-          event.preventDefault();
-          setDragging(true);
-        }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={(event) => {
-          event.preventDefault();
-          setDragging(false);
-          if (event.dataTransfer.files?.length) onFiles(event.dataTransfer.files);
-        }}
+        className="relative aspect-[4/3] w-full touch-pan-y select-none overflow-hidden rounded-2xl bg-black sm:aspect-video"
         {...(touchHandlers || {})}
       >
         <video
@@ -142,8 +106,7 @@ export default function Viewfinder({
           <img
             ref={imgRef}
             src={displayUrl}
-            alt={frozen ? "Analysed frame" : still?.name || "Selected image"}
-            onLoad={onImageLoad}
+            alt="Analysed frame"
             className="absolute inset-0 h-full w-full object-contain"
           />
         )}
@@ -224,7 +187,7 @@ export default function Viewfinder({
           </div>
         </div>
 
-        {source === "camera" && camera.state === "starting" && (
+        {camera.state === "starting" && !frozen && (
           <div className="absolute inset-0 grid place-items-center text-white">
             <p className="flex items-center gap-3 rounded-2xl bg-black/60 px-5 py-3 font-semibold">
               <Loader2 aria-hidden="true" className="h-5 w-5 motion-safe:animate-spin" />
@@ -233,7 +196,7 @@ export default function Viewfinder({
           </div>
         )}
 
-        {source === "camera" && camera.state === "idle" && (
+        {camera.state === "idle" && !frozen && (
           <div className="absolute inset-0 grid place-items-center p-6 text-center text-white">
             <div className="flex max-w-sm flex-col items-center gap-4">
               <Video aria-hidden="true" className="h-10 w-10 opacity-80" />
@@ -256,30 +219,15 @@ export default function Viewfinder({
                     ? "Another app is using the camera. Close it, then try again."
                     : camera.error === "insecure"
                       ? "The camera needs a secure page. Open the app on localhost or over HTTPS."
-                      : "No camera was found. Connect one, or use a photo or a sample instead."}
+                      : "No camera was found. Connect a camera and try again."}
               </p>
               <div className="flex flex-wrap justify-center gap-3">
                 <PrimaryButton onClick={onRetryCamera}>
                   <RefreshCw aria-hidden="true" className="h-5 w-5" /> Try again
                 </PrimaryButton>
-                <GhostButton onClick={() => onSourceChange("sample")} className="border-white/30 bg-white/10 text-white hover:bg-white/20">
-                  <Images aria-hidden="true" className="h-5 w-5" /> Use a sample
-                </GhostButton>
               </div>
             </div>
           </div>
-        )}
-
-        {source === "upload" && !still && (
-          <button
-            type="button"
-            onClick={onUploadClick}
-            className="absolute inset-3 flex flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed border-white/30 text-center text-white transition-colors hover:border-accent hover:bg-white/5"
-          >
-            <Upload aria-hidden="true" className="h-10 w-10 opacity-85" />
-            <span className="text-lg font-bold">Choose a photo</span>
-            <span className="max-w-xs text-sm text-white/75">Drop an image here, paste one with Ctrl+V, or press U to browse.</span>
-          </button>
         )}
       </div>
 
@@ -302,33 +250,8 @@ export default function Viewfinder({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-iris-soft px-4 py-2.5">
           <p className="text-sm font-semibold text-fg">Showing the frame that was analysed.</p>
           <GhostButton onClick={onBackToLive} className="min-h-10 px-4 text-sm">
-            <Video aria-hidden="true" className="h-4 w-4" /> {source === "camera" ? "Back to live view" : "Back to current image"}
+            <Video aria-hidden="true" className="h-4 w-4" /> Back to live view
           </GhostButton>
-        </div>
-      )}
-
-      {source === "sample" && (
-        <div role="radiogroup" aria-label="Sample scenes" className="flex gap-2 overflow-x-auto pb-1">
-          {SAMPLES.map((sample) => {
-            const selected = sample.id === sampleId;
-            return (
-              <button
-                key={sample.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                onClick={() => onPickSample(sample.id)}
-                className={cx(
-                  "group flex shrink-0 items-center gap-2.5 rounded-2xl border p-1.5 pr-3.5 text-left text-sm font-semibold transition-colors",
-                  selected ? "border-accent bg-accent-soft text-fg" : "border-line bg-surface-2 text-fg-2 hover:border-line-strong hover:text-fg"
-                )}
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={sample.src} alt="" className="h-10 w-14 rounded-xl bg-black object-cover" />
-                {sample.label}
-              </button>
-            );
-          })}
         </div>
       )}
     </section>
