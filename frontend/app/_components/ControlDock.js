@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import {
   Activity,
   AudioLines,
@@ -9,18 +8,15 @@ import {
   ListCollapse,
   ListTree,
   Loader2,
-  MessageSquare,
   Mic,
   MicOff,
   Pause,
   Play,
-  Radar,
   Radio,
   RotateCcw,
   ScanEye,
   ScanText,
   Search,
-  Send,
   Square,
   X,
 } from "lucide-react";
@@ -98,22 +94,11 @@ export default function ControlDock(props) {
     onToggleActivity,
     gesturesEnabled,
     onToggleGestures,
-    onSweep,
     findTarget,
     onClearFind,
-    onAsk,
     verbosity,
     onVerbosity,
   } = props;
-
-  const [question, setQuestion] = useState("");
-  const submitQuestion = (event) => {
-    event.preventDefault();
-    const trimmed = question.trim();
-    if (!trimmed) return;
-    onAsk?.(trimmed);
-    setQuestion("");
-  };
 
   const wakeLabel = wakeState === "awake" ? "Awake…" : wakeEnabled ? "Wake: on" : "Wake word";
   const showVoiceStrip = wakeState === "listening" || wakeState === "awake" || wakeState === "error" || listening || wakeLastHeard;
@@ -244,33 +229,6 @@ export default function ControlDock(props) {
             title="MediaPipe webcam hand gestures"
           />
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <ToolButton icon={Radar} label="3D Audio sweep" shortcut="E" onClick={onSweep} className="flex-1" />
-        </div>
-
-        <form onSubmit={submitQuestion} className="flex items-center gap-2 rounded-2xl border border-line bg-surface-2 p-1.5 pl-3">
-          <MessageSquare aria-hidden="true" className="h-4 w-4 shrink-0 text-iris" />
-          <label htmlFor="vqa-input" className="sr-only">
-            Ask a question about the scene
-          </label>
-          <input
-            id="vqa-input"
-            type="text"
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Ask anything (e.g. What is that person doing?)"
-            className="min-h-10 min-w-0 flex-1 bg-transparent text-sm font-semibold text-fg placeholder:text-fg-3 focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={busy || !question.trim()}
-            aria-label="Send question"
-            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-iris px-3.5 text-sm font-bold text-[#0b1324] transition-opacity disabled:opacity-40"
-          >
-            <Send aria-hidden="true" className="h-4 w-4" /> Ask
-          </button>
-        </form>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl bg-surface-2 px-3 py-2">
           <span id="verbosity-label" className="flex items-center gap-2 text-sm font-semibold text-fg-2">
