@@ -7,7 +7,7 @@ import { analyze, analyzeStream, fetchHealth, resetTracker, sendFeedback } from 
 import { useExpressionTracker } from "../_lib/expressionTracker";
 import { cue } from "../_lib/feedback";
 import { useHandGestures } from "../_lib/gestures";
-import { captureImage, captureVideo, captureVideoFast, readImageFile } from "../_lib/image";
+import { captureImage, captureVideo, captureVideoFast } from "../_lib/image";
 import { pickBestIntent } from "../_lib/intents";
 import { useMotionTracker } from "../_lib/motionTracker";
 import {
@@ -31,7 +31,7 @@ import NarrationCard from "./NarrationCard";
 import PipelineCard from "./PipelineCard";
 import RadarWidget from "./RadarWidget";
 import TopBar from "./TopBar";
-import Viewfinder, { SAMPLES } from "./Viewfinder";
+import Viewfinder from "./Viewfinder";
 
 const HELP_SPOKEN =
   "SceneVoice help. Just say Hi Scene Voice followed by any natural request, like describe what's around me, what is that person doing, read this label, find my cup, is the path clear, speak louder, go to sleep, or ask any question. Keyboard: Space describes, R reads text, T toggles activity tracking, L toggles live tracking, W toggles wake word, G toggles hand gestures, E plays a 3D audio sweep, and S stops voice.";
@@ -121,14 +121,12 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
 
   const videoRef = useRef(null);
   const imgRef = useRef(null);
-  const fileInputRef = useRef(null);
   const streamRef = useRef(null);
   const busyRef = useRef(false);
   const scanAbortRef = useRef(null);
   const lastSpokenRef = useRef("");
   const handlersRef = useRef({});
   const recognitionRef = useRef(null);
-  const autoDescribeRef = useRef(false);
   const facingRef = useRef("environment");
   const lastFindSpeakRef = useRef(0);
   const poseStateRef = useRef(null);
@@ -138,10 +136,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   const gestureCaptureRef = useRef(false);
   const autoLiveRef = useRef(true);
 
-  const [source, setSource] = useState("camera");
   const [camera, setCamera] = useState({ state: "idle", error: null });
-  const [uploaded, setUploaded] = useState(null);
-  const [sampleId, setSampleId] = useState(SAMPLES[0].id);
   const [pinned, setPinned] = useState(null);
   const [busy, setBusy] = useState(false);
   const [elapsed, setElapsed] = useState(0);
@@ -160,12 +155,10 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   const [feedback, setFeedback] = useState({});
   const [session, setSession] = useState({ scans: 0, totalMs: 0 });
 
-  const sample = SAMPLES.find((s) => s.id === sampleId) ?? SAMPLES[0];
-  const still = source === "upload" ? uploaded : source === "sample" ? { url: sample.src, name: sample.label } : null;
-  const activeCamera = source === "camera" && camera.state === "ready" && !pinned;
+  const activeCamera = camera.state === "ready" && !pinned;
   // Keep hand gesture tracking running even while a captured snapshot is pinned,
   // so opening the palm after closing the fist can resume live mode immediately.
-  const gestureCameraActive = source === "camera" && camera.state === "ready";
+  const gestureCameraActive = camera.state === "ready";
 
   // ---- Output: speech, screen reader and status line ---------------------------
 
@@ -248,7 +241,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       setCamera({ state: "error", error: kind });
       const s = getSettings();
       if (s.speak && kind === "blocked") {
-        speech.speak("Camera access is blocked. Allow it in browser settings, or choose a photo instead.", { rate: s.rate, volume: voiceVolume(s), voiceURI: s.voiceURI });
+        speech.speak("Camera access is blocked. Allow it in browser settings, then try again.", { rate: s.rate, volume: voiceVolume(s), voiceURI: s.voiceURI });
       }
     }
   }, []);
@@ -264,7 +257,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
 
   useEffect(() => {
     if (!autoLiveRef.current) return;
-    if (source !== "camera" || camera.state !== "ready" || pinned || busyRef.current) return;
+    if (camera.state !== "ready" || pinned || busyRef.current) return;
     autoLiveRef.current = false;
     const t = setTimeout(() => {
       if (busyRef.current) return;
@@ -272,7 +265,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       setLive(true);
     }, 0);
     return () => clearTimeout(t);
-  }, [source, camera.state, pinned]);
+  }, [camera.state, pinned]);
 
   const switchCamera = () => {
     const next = facingRef.current === "environment" ? "user" : "environment";
@@ -280,106 +273,22 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     say(next === "user" ? "Front camera" : "Back camera", { voice: true });
   };
 
-  // ---- Sources -------------------------------------------------------------------
-
-  const openPicker = () => fileInputRef.current?.click();
-
-  const changeSource = (next) => {
-    if (next === source) {
-      if (next === "upload") openPicker();
-      return;
-    }
-    setPinned(null);
-    setLiveOverlay(null);
-    setFindTarget("");
-    if (next !== "camera") {
-      setLive(false);
-      stopCamera();
-    }
-    setSource(next);
-    if (next === "camera") {
-      autoLiveRef.current = true;
-      startCamera();
-      say("Camera selected.", { voice: true, status: "Camera selected. Live mode and activity tracking will resume." });
-    } else if (next === "upload") {
-      if (!uploaded) openPicker();
-      say("Photo mode.", { voice: false, status: uploaded ? `Photo: ${uploaded.name}. Press Space to describe it.` : "Choose a photo to describe." });
-    } else {
-      say(`Samples. ${sample.label} selected.`, { voice: false, status: `Sample: ${sample.label}. Press Space to describe it.` });
-    }
-  };
-
-  const loadFile = async (file) => {
-    try {
-      const image = await readImageFile(file);
-      setPinned(null);
-      setLive(false);
-      setFindTarget("");
-      if (source === "camera") stopCamera();
-      setUploaded(image);
-      setSource("upload");
-      autoDescribeRef.current = true;
-      say("Photo loaded. Describing it now.", { voice: false, status: `Photo loaded: ${image.name}` });
-    } catch (error) {
-      cue("error", getSettings());
-      say(error.message, { tone: "warn" });
-    }
-  };
-
-  const pickSample = (id) => {
-    if (id === sampleId && !pinned) {
-      describe();
-      return;
-    }
-    setPinned(null);
-    setSampleId(id);
-    autoDescribeRef.current = true;
-  };
-
-  const onImageLoad = () => {
-    if (autoDescribeRef.current) {
-      autoDescribeRef.current = false;
-      handlersRef.current.describe?.();
-    }
-  };
-
-  useEffect(() => {
-    const onPaste = (event) => {
-      const file = [...(event.clipboardData?.files || [])].find((f) => f.type.startsWith("image/"));
-      if (file) {
-        event.preventDefault();
-        handlersRef.current.loadFile?.(file);
-      }
-    };
-    window.addEventListener("paste", onPaste);
-    return () => window.removeEventListener("paste", onPaste);
-  }, []);
-
   // ---- Describe & Visual Q&A (progressive streaming + latest-frame cancel) --------
 
   const grab = () => {
-    if (source === "camera" && !pinned) return captureVideo(videoRef.current);
-    if (source === "camera" && pinned) return captureVideo(videoRef.current) ?? captureImage(imgRef.current);
-    return captureImage(imgRef.current);
+    if (!pinned) return captureVideo(videoRef.current);
+    return captureVideo(videoRef.current) ?? captureImage(imgRef.current);
   };
 
   const describe = async ({ question = null } = {}) => {
     const s = getSettings();
-    let capture = grab();
-    if (!capture && source !== "camera" && imgRef.current) {
-      await imgRef.current.decode().catch(() => {});
-      capture = grab();
-    }
+    const capture = grab();
     if (!capture) {
       cue("error", s);
       say(
-        source === "camera"
-          ? camera.state === "error"
-            ? "The camera is not available. Choose a photo or a sample instead."
-            : "The camera is not ready yet. Try again in a moment."
-          : source === "upload"
-            ? "Choose a photo first. Press U to browse."
-            : "The sample is still loading. Try again in a moment.",
+        camera.state === "error"
+          ? "The camera is not available. Connect a camera and try again."
+          : "The camera is not ready yet. Try again in a moment.",
         { tone: "warn" }
       );
       return;
@@ -398,17 +307,15 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     speech.stop();
 
     const capturedExpression =
-      source === "camera" && (expressionStateRef.current?.expression === "smiling" || expressionStateRef.current?.expression === "angry")
+      expressionStateRef.current?.expression === "smiling" || expressionStateRef.current?.expression === "angry"
         ? expressionStateRef.current
         : null;
 
     const id = makeId();
-    let imageKey = still?.url;
-    if (source === "camera" && !question) {
+    let imageKey = pinned?.key;
+    if (!question) {
       setPinned({ url: capture.image, key: id });
       imageKey = id;
-    } else if (pinned) {
-      imageKey = pinned.key;
     }
     setStatus({ tone: "loading", text: question ? `Answering: “${question}”…` : "Scanning objects & depth…" });
     setAnnouncement((a) => ({ text: question ? "Answering your question" : "Scanning scene", n: a.n + 1 }));
@@ -509,7 +416,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       if (error.cancelled) return;
       cue("error", s);
       say(error.message, { tone: "error" });
-      if (source === "camera") setPinned(null);
+      setPinned(null);
     } finally {
       if (scanAbortRef.current === controller) {
         busyRef.current = false;
@@ -690,8 +597,8 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       say("Live object tracking off.");
       return;
     }
-    if (source !== "camera" || camera.state !== "ready") {
-      say("Live tracking needs the camera. Switch to the camera first.", { tone: "warn" });
+    if (camera.state !== "ready") {
+      say("Live tracking needs the camera to be ready first.", { tone: "warn" });
       return;
     }
     gestureCaptureRef.current = false;
@@ -782,7 +689,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     const cleaned = (target || "").trim();
     if (!cleaned) return;
     setFindTarget(cleaned);
-    if (source === "camera" && camera.state === "ready") {
+    if (camera.state === "ready") {
       setPinned(null);
       setLive(true);
       say(`Searching for ${cleaned}. Pan slowly and follow the stereo sonar beacon.`);
@@ -827,11 +734,12 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   const backToLive = () => {
     gestureCaptureRef.current = false;
     setPinned(null);
-    say(source === "camera" ? "Back to the live camera." : "Back to the current image.", { voice: true });
+    if (camera.state !== "ready") startCamera();
+    say("Back to the live camera.", { voice: true });
   };
 
   const resumeLiveFromGesture = () => {
-    if (source !== "camera" || camera.state !== "ready") return;
+    if (camera.state !== "ready") return;
     scanAbortRef.current?.abort();
     scanAbortRef.current = null;
     busyRef.current = false;
@@ -870,8 +778,8 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
 
   const toggleGestures = () => {
     const next = !getSettings().gestures;
-    if (next && (source !== "camera" || camera.state !== "ready")) {
-      say("Camera hand gestures need the live camera. Switch to the camera first.", { tone: "warn" });
+    if (next && camera.state !== "ready") {
+      say("Camera hand gestures need the camera to be ready first.", { tone: "warn" });
       return;
     }
     updateSettings({ gestures: next, gesturesDefaultOnV1: true });
@@ -967,11 +875,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
         h.switchCamera();
         break;
       case "source_camera":
-        h.changeSource("camera");
         h.backToLive();
-        break;
-      case "source_upload":
-        h.changeSource("upload");
         break;
       case "gestures_on":
         if (!getSettings().gestures) h.toggleGestures();
@@ -1037,7 +941,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     enabled: settings.gestures,
     videoRef,
     activeCamera: gestureCameraActive,
-    resumeLiveArmed: Boolean(pinned && source === "camera"),
+    resumeLiveArmed: Boolean(pinned),
     onGesture: (action, label) => {
       const h = handlersRef.current;
       cue("gesture", getSettings());
@@ -1219,8 +1123,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       stop,
       help: speakHelp,
       say,
-      loadFile,
-      changeSource,
+      startCamera: () => startCamera(),
       backToLive,
       resumeLive: resumeLiveFromGesture,
       togglePause,
@@ -1243,7 +1146,6 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       setHudMode,
       voice: toggleListening,
       switchCamera,
-      openPicker,
       executeIntent,
       sleep: () => {
         speech.stop();
@@ -1285,7 +1187,6 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
         o: h.toggleVerbosity,
         v: h.voice,
         c: h.switchCamera,
-        u: h.openPicker,
         h: h.help,
         "?": h.openHelp,
       };
@@ -1305,7 +1206,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     if (greetedRef.current) return;
     if (pendingCommandRef.current) {
       // Wait for camera if it's still starting so "Hi Scene Voice, describe" sees live video
-      if (source === "camera" && (camera.state === "idle" || camera.state === "starting")) return;
+      if (camera.state === "idle" || camera.state === "starting") return;
       const t = setTimeout(() => {
         if (greetedRef.current) return;
         greetedRef.current = true;
@@ -1320,18 +1221,14 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       greetedRef.current = true;
       const gOn = getSettings().gestures;
       say(
-        source === "camera"
-          ? gOn
-            ? "SceneVoice started. Live mode and hand gestures are on."
-            : "SceneVoice started. Live mode is on."
-          : "SceneVoice started. I'm listening.",
+        gOn ? "SceneVoice started. Live mode and hand gestures are on." : "SceneVoice started. Live mode is on.",
         {
           status: "Started. Live mode and gestures active — say “Hi Scene Voice” followed by a command, or press Space.",
         }
       );
     }, 150);
     return () => clearTimeout(t);
-  }, [camera.state, source, say]);
+  }, [camera.state, say]);
 
   const finishWelcome = (withGuide) => {
     updateSettings({ onboarded: true });
@@ -1341,7 +1238,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
 
   // ---- Render --------------------------------------------------------------------
 
-  const currentKey = pinned?.key ?? (source === "camera" ? null : still?.url);
+  const currentKey = pinned?.key ?? null;
   const overlay = live && liveOverlay ? liveOverlay : result && result.imageKey === currentKey ? result : null;
   const activeDetails = live && liveOverlay ? { ...liveOverlay, text: liveOverlay.text || [] } : result;
   const sessionStats = (() => {
@@ -1369,14 +1266,11 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       <main className="mx-auto grid w-full max-w-[1440px] flex-1 items-start gap-4 px-4 pb-32 pt-4 sm:gap-6 sm:px-6 sm:pt-6 lg:grid-cols-[minmax(0,1.55fr)_minmax(380px,1fr)] lg:pb-10">
         <div className="flex min-w-0 flex-col gap-4 sm:gap-6">
           <Viewfinder
-            source={source}
-            onSourceChange={changeSource}
             videoRef={videoRef}
             imgRef={imgRef}
             camera={camera}
             onRetryCamera={() => startCamera()}
             onSwitchCamera={switchCamera}
-            still={still}
             frozen={pinned}
             onBackToLive={backToLive}
             overlay={overlay}
@@ -1393,11 +1287,6 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
             touchHandlers={touchHandlers}
             busy={busy}
             live={live}
-            sampleId={sampleId}
-            onPickSample={pickSample}
-            onUploadClick={openPicker}
-            onFiles={(files) => loadFile(files[0])}
-            onImageLoad={onImageLoad}
           />
           <ControlDock
             busy={busy}
@@ -1411,7 +1300,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
             onStop={stop}
             live={live}
             onToggleLive={toggleLive}
-            liveAvailable={source === "camera" && camera.state === "ready"}
+            liveAvailable={camera.state === "ready"}
             listening={listening}
             onVoice={toggleListening}
             voiceSupported={voiceSupported}
@@ -1468,20 +1357,6 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
         {announcement.text}
         {announcement.n % 2 ? "\u200b" : ""}
       </div>
-
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*"
-        className="hidden"
-        tabIndex={-1}
-        aria-hidden="true"
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          if (file) loadFile(file);
-          event.target.value = "";
-        }}
-      />
 
       <SettingsDialog open={dialog === "settings"} onClose={() => setDialog(null)} />
       <HelpDialog
