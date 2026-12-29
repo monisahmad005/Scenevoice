@@ -37,7 +37,7 @@ export const VOICE_COMMANDS = [
   "is the path clear / hazards",
   "how many people",
   "what's on my left / right",
-  "speak louder / quieter",
+  "volume up / volume down / louder / quieter",
   "slower / faster",
   "audio sweep",
   "live on / stop live",
@@ -183,7 +183,7 @@ export function SettingsDialog({ open, onClose }) {
             label="Camera hand gestures (MediaPipe)"
             description="Recognises coarse poses (open palm, fist, victory, thumb up, swipe)."
             checked={settings.gestures}
-            onChange={(gestures) => updateSettings({ gestures })}
+            onChange={(gestures) => updateSettings({ gestures, gesturesDefaultOnV1: true })}
           />
           <Switch
             label="Touch & swipe gestures"

@@ -136,6 +136,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   const pendingCommandRef = useRef(initialCommand);
   const greetedRef = useRef(false);
   const gestureCaptureRef = useRef(false);
+  const autoLiveRef = useRef(true);
 
   const [source, setSource] = useState("camera");
   const [camera, setCamera] = useState({ state: "idle", error: null });
@@ -261,6 +262,18 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     };
   }, [startCamera]);
 
+  useEffect(() => {
+    if (!autoLiveRef.current) return;
+    if (source !== "camera" || camera.state !== "ready" || pinned || busyRef.current) return;
+    autoLiveRef.current = false;
+    const t = setTimeout(() => {
+      if (busyRef.current) return;
+      resetTracker();
+      setLive(true);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [source, camera.state, pinned]);
+
   const switchCamera = () => {
     const next = facingRef.current === "environment" ? "user" : "environment";
     startCamera(next);
@@ -285,8 +298,9 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     }
     setSource(next);
     if (next === "camera") {
+      autoLiveRef.current = true;
       startCamera();
-      say("Camera selected.", { voice: true, status: "Camera selected. Activity tracking will resume." });
+      say("Camera selected.", { voice: true, status: "Camera selected. Live mode and activity tracking will resume." });
     } else if (next === "upload") {
       if (!uploaded) openPicker();
       say("Photo mode.", { voice: false, status: uploaded ? `Photo: ${uploaded.name}. Press Space to describe it.` : "Choose a photo to describe." });
@@ -629,9 +643,25 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   };
 
   const adjustVolume = (delta) => {
-    const next = Math.round(Math.min(1.0, Math.max(0.2, (getSettings().volume ?? 1) + delta)) * 10) / 10;
+    const prev = getSettings().volume ?? 1;
+    const next = Math.round(Math.min(1.0, Math.max(0.1, prev + delta)) * 10) / 10;
+    const pct = Math.round(next * 100);
     updateSettings({ volume: next });
-    say(`Volume ${Math.round(next * 100)} percent.`);
+    cue("toggle", getSettings());
+    if (next === prev && delta > 0) {
+      say(`Volume is already at maximum, ${pct} percent.`);
+    } else if (next === prev && delta < 0) {
+      say(`Volume is already at minimum, ${pct} percent.`);
+    } else {
+      say(`Volume ${delta > 0 ? "up" : "down"} to ${pct} percent.`);
+    }
+  };
+
+  const setVolume = (level) => {
+    const next = Math.round(Math.min(1.0, Math.max(0.1, level)) * 10) / 10;
+    updateSettings({ volume: next });
+    cue("toggle", getSettings());
+    say(`Volume set to ${Math.round(next * 100)} percent.`);
   };
 
   const setVerbosity = (verbosity) => {
@@ -653,6 +683,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   const toggleLive = () => {
     const s = getSettings();
     if (live) {
+      autoLiveRef.current = false;
       setLive(false);
       setLiveOverlay(null);
       cue("toggle", s);
@@ -843,7 +874,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       say("Camera hand gestures need the live camera. Switch to the camera first.", { tone: "warn" });
       return;
     }
-    updateSettings({ gestures: next });
+    updateSettings({ gestures: next, gesturesDefaultOnV1: true });
     cue("toggle", getSettings());
     say(next ? "Hand gestures on. Close your fist to capture and describe, then open your palm to resume live mode." : "Hand gestures off.");
   };
@@ -922,6 +953,9 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
         break;
       case "volume":
         h.adjustVolume(intent.value);
+        break;
+      case "volume_set":
+        h.setVolume(intent.value);
         break;
       case "slower":
         h.adjustRate(-0.1);
@@ -1205,6 +1239,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       clearFind,
       adjustRate,
       adjustVolume,
+      setVolume,
       setHudMode,
       voice: toggleListening,
       switchCamera,
@@ -1283,9 +1318,17 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     const t = setTimeout(() => {
       if (greetedRef.current) return;
       greetedRef.current = true;
-      say("SceneVoice started. I'm listening.", {
-        status: "Started. Say “Hi Scene Voice” followed by a command, or press Space.",
-      });
+      const gOn = getSettings().gestures;
+      say(
+        source === "camera"
+          ? gOn
+            ? "SceneVoice started. Live mode and hand gestures are on."
+            : "SceneVoice started. Live mode is on."
+          : "SceneVoice started. I'm listening.",
+        {
+          status: "Started. Live mode and gestures active — say “Hi Scene Voice” followed by a command, or press Space.",
+        }
+      );
     }, 150);
     return () => clearTimeout(t);
   }, [camera.state, source, say]);
