@@ -287,6 +287,9 @@ export function parseIntent(transcript) {
   if (!t) return { action: "unknown", raw: "", confidence: 0 };
 
   // 1. Mode toggles with strict on/off precedence (fixes "stop live" matching "stop"!)
+  if (/\b(resume\s+live(?:\s+mode)?|continue\s+live(?:\s+mode)?|resume\s+(?:the\s+)?camera|continue\s+(?:the\s+)?camera|resume\s+tracking|resume\s+(?:scenevoice|scene voice)|(?:scenevoice|scene voice)\s+resume)\b/.test(t)) {
+    return { action: "resume_live", confidence: 0.98 };
+  }
   if (/\b(stop live|live off|turn off live|disable live|end live|exit live|close live)\b/.test(t)) return { action: "live_off", confidence: 1 };
   if (/\b(live on|start live|turn on live|enable live|live mode|continuous mode)\b/.test(t)) return { action: "live_on", confidence: 1 };
 
