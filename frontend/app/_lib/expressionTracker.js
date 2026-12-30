@@ -10,7 +10,7 @@ const MODEL_URLS = [
   "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
 ];
 
-const FRAME_MS = 180; // ~5.5 FPS captures quick head nods/shakes cleanly while staying light
+const FRAME_MS = 200; // ~5 FPS captures expressions and head nods/shakes cleanly while leaving voice headroom
 const VOTE_WINDOW = 5;
 const HEAD_VOTE_WINDOW = 4;
 const ANNOUNCE_COOLDOWN_MS = 3800;
@@ -81,6 +81,7 @@ export function useExpressionTracker({ enabled, videoRef, activeCamera, onExpres
     let lastHeadSpoken = "";
     let lastHeadSpokenAt = 0;
     let warnedDetect = false;
+    let hadFace = false;
 
     const start = async () => {
       setStatus("loading");
@@ -130,9 +131,13 @@ export function useExpressionTracker({ enabled, videoRef, activeCamera, onExpres
           votes = [];
           headVotes = [];
           headHistory = [];
-          setExpressionState(null);
+          if (hadFace) {
+            hadFace = false;
+            setExpressionState(null);
+          }
           return;
         }
+        hadFace = true;
 
         const faceCount = Math.max(shapesList.length, landmarksList.length);
         const faces = Array.from({ length: faceCount }, (_, idx) => {

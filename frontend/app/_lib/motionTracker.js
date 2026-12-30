@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from "react";
 const W = 64;
 const H = 36;
 const DIFF_THRESH = 28;
-const FRAME_MS = 130; // ~7.7 FPS
+const FRAME_MS = 180; // ~5.5 FPS keeps CPU light during motion alongside speech recognition
 
 export function useMotionTracker({ enabled, videoRef, activeCamera, onMotionEvent }) {
   const [motion, setMotion] = useState(null);
@@ -36,6 +36,7 @@ export function useMotionTracker({ enabled, videoRef, activeCamera, onMotionEven
     let history = [];
     let lastEmit = 0;
     let lastZone = "";
+    let wasActive = false;
 
     const loop = () => {
       rafId = requestAnimationFrame(loop);
@@ -84,9 +85,13 @@ export function useMotionTracker({ enabled, videoRef, activeCamera, onMotionEven
 
       const ratio = count / (W * H);
       if (ratio < 0.018) {
-        setMotion({ active: false, energy: ratio, zone: "center", direction: "" });
+        if (wasActive) {
+          wasActive = false;
+          setMotion({ active: false, energy: ratio, zone: "center", direction: "" });
+        }
         return;
       }
+      wasActive = true;
 
       // Suppress full-frame camera shake/pan (over 68% of pixels changing at once)
       const isGlobalPan = ratio > 0.68;

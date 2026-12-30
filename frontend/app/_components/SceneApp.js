@@ -21,8 +21,9 @@ import {
 } from "../_lib/narration";
 import { getSettings, updateSettings, useSettings } from "../_lib/settings";
 import { guidePing, pingObject, spatialSweep } from "../_lib/spatialAudio";
-import { speech, speechSupported, useSpeechState } from "../_lib/speech";
+import { speech, speechSupported, isSpeechBusy, useSpeechState } from "../_lib/speech";
 import { useTouchGestures } from "../_lib/touchGestures";
+import { shouldSpeakAmbient } from "../_lib/voiceArbiter";
 import { useWakeWord } from "../_lib/wakeWord";
 import ControlDock from "./ControlDock";
 import { HelpDialog, SettingsDialog, WelcomeDialog } from "./Dialogs";
@@ -135,6 +136,9 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   const greetedRef = useRef(false);
   const gestureCaptureRef = useRef(false);
   const autoLiveRef = useRef(true);
+  const voicePriorityRef = useRef(false);
+  const voiceQuietUntilRef = useRef(0);
+  const lastAmbientSpeakRef = useRef(0);
 
   const [camera, setCamera] = useState({ state: "idle", error: null });
   const [pinned, setPinned] = useState(null);
@@ -176,6 +180,22 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     const item = { id: makeId(), at: entry.at || timeNowSec(), ...entry };
     setActivityLog((prev) => [item, ...prev].slice(0, MAX_ACTIVITY_LOG));
     setLiveLine(entry.spoken || entry.label);
+  }, []);
+
+  const canSpeakAmbient = useCallback(({ critical = false, allowQueue = false } = {}) => {
+    const now = performance.now();
+    const voicePriority = voicePriorityRef.current || now < voiceQuietUntilRef.current;
+    const allowed = shouldSpeakAmbient({
+      voicePriority,
+      busy: busyRef.current,
+      speaking: isSpeechBusy(),
+      critical,
+      allowQueue,
+      now,
+      lastAmbientAt: lastAmbientSpeakRef.current,
+    });
+    if (allowed) lastAmbientSpeakRef.current = now;
+    return allowed;
   }, []);
 
   // ---- Adaptive behaviour ---------------------------------------------------------
@@ -441,12 +461,13 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     onActivity: (event) => {
       pushActivity({ ...event, source: "pose" });
       const s = getSettings();
-      if (s.activityTracking && s.speak && !busyRef.current) {
+      const critical = event.action === "fallen";
+      if (s.activityTracking && s.speak && canSpeakAmbient({ critical })) {
         cue(event.urgent ? "hazard" : "change", s);
         say(event.spoken, {
           tone: event.urgent ? "warn" : "ok",
           interrupt: event.urgent,
-          queue: !event.urgent,
+          queue: false,
         });
       }
     },
@@ -470,8 +491,8 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
         : `Movement detected ${where}.`;
       pushActivity({ action: "moving", label: evt.direction ? `Motion ${evt.direction}` : "Motion", zone: evt.zone, spoken, source: "motion" });
       const s = getSettings();
-      if (s.activityTracking && s.speak && !busyRef.current) {
-        speech.speak(spoken, { rate: voiceRate(s), volume: voiceVolume(s), voiceURI: s.voiceURI, interrupt: false });
+      if (s.activityTracking && s.speak && canSpeakAmbient()) {
+        speech.speak(spoken, { rate: voiceRate(s), volume: voiceVolume(s), voiceURI: s.voiceURI, interrupt: false, queue: false });
       }
     },
   });
@@ -485,24 +506,24 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     onExpression: (event) => {
       pushActivity({ ...event, action: event.expression, source: "expression" });
       const s = getSettings();
-      if (s.activityTracking && s.speak && !busyRef.current) {
+      if (s.activityTracking && s.speak && canSpeakAmbient()) {
         cue(event.urgent ? "hazard" : "change", s);
         say(event.spoken, {
           tone: event.urgent ? "warn" : "ok",
           interrupt: false,
-          queue: true,
+          queue: false,
         });
       }
     },
     onHeadMove: (event) => {
       pushActivity({ ...event, source: "head" });
       const s = getSettings();
-      if (s.activityTracking && s.speak && !busyRef.current) {
+      if (s.activityTracking && s.speak && canSpeakAmbient()) {
         cue("change", s);
         say(event.spoken, {
           tone: "ok",
           interrupt: false,
-          queue: true,
+          queue: false,
         });
       }
     },
@@ -935,18 +956,30 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     lang: settings.speechLang || "en-GB",
     startDelayMs: 250,
     onWake: () => {
+      voicePriorityRef.current = true;
+      voiceQuietUntilRef.current = performance.now() + 8000;
       speech.stop();
       cue("wake", getSettings());
       setStatus({ tone: "loading", text: "Awake — speak your command now…" });
     },
     onCommand: (alternatives) => {
+      voicePriorityRef.current = false;
+      voiceQuietUntilRef.current = 0;
       executeIntent(alternatives);
     },
     onError: (msg) => {
+      voicePriorityRef.current = false;
+      voiceQuietUntilRef.current = 0;
       updateSettings({ wakeWord: false });
       say(msg, { tone: "warn" });
     },
   });
+
+  useEffect(() => {
+    const active = listening || wake.state === "awake";
+    voicePriorityRef.current = active;
+    if (!active) voiceQuietUntilRef.current = 0;
+  }, [listening, wake.state]);
 
   // ---- MediaPipe Camera Hand Gestures --------------------------------------------
 
@@ -1016,17 +1049,18 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
             setLiveOverlay({ objects, text: [], depth_grid, frame });
 
             const s = getSettings();
+            const voiceActive = voicePriorityRef.current || performance.now() < voiceQuietUntilRef.current;
             if (findTarget) {
               const target = findMatchingObject(findTarget, objects, frame);
               if (target) {
-                if (s.spatialAudio) guidePing(target, frame);
+                if (s.spatialAudio && !voiceActive) guidePing(target, frame);
                 const now = performance.now();
-                if (now - lastFindSpeakRef.current > 2500) {
+                if (!voiceActive && now - lastFindSpeakRef.current > 2500) {
                   lastFindSpeakRef.current = now;
                   const w = position(target.box, frame, target.position);
                   const msg = `${target.label} at ${w.clock}, ${w.shortPhrase}`;
                   setLiveLine(msg);
-                  if (s.speak) speech.speak(msg, { rate: voiceRate(s), volume: voiceVolume(s), voiceURI: s.voiceURI, interrupt: false });
+                  if (s.speak) speech.speak(msg, { rate: voiceRate(s), volume: voiceVolume(s), voiceURI: s.voiceURI, interrupt: false, queue: false });
                 }
               }
             } else {
@@ -1035,18 +1069,20 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
                 const isUrgent = change.startsWith("Warning:");
                 const hasNew = events.some((e) => e.type === "new");
                 pushActivity({ action: events[0]?.type || "change", label: change, spoken: change, urgent: isUrgent, source: "tracker" });
-                cue(isUrgent ? "hazard" : "change", s);
-                if (s.spatialAudio && objects[0]) pingObject(objects[0], frame, { volume: isUrgent ? 0.11 : 0.065 });
                 setAnnouncement((a) => ({ text: change, n: a.n + 1 }));
                 lastSpokenRef.current = change;
-                if (s.speak) {
-                  speech.speak(change, {
-                    rate: voiceRate(s),
-                    volume: voiceVolume(s),
-                    voiceURI: s.voiceURI,
-                    interrupt: isUrgent,
-                    queue: hasNew && !isUrgent,
-                  });
+                if (canSpeakAmbient({ critical: isUrgent, allowQueue: hasNew && !isUrgent })) {
+                  cue(isUrgent ? "hazard" : "change", s);
+                  if (s.spatialAudio && objects[0]) pingObject(objects[0], frame, { volume: isUrgent ? 0.11 : 0.065 });
+                  if (s.speak) {
+                    speech.speak(change, {
+                      rate: voiceRate(s),
+                      volume: voiceVolume(s),
+                      voiceURI: s.voiceURI,
+                      interrupt: isUrgent,
+                      queue: hasNew && !isUrgent,
+                    });
+                  }
                 }
               }
             }
@@ -1071,7 +1107,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [live, findTarget, say, pushActivity]);
+  }, [live, findTarget, say, pushActivity, canSpeakAmbient]);
 
   // ---- Push-to-Talk Voice Command (V key / button) -------------------------------
   // Reuses the active Wake Word mic instead of spawning a conflicting SpeechRecognition!
@@ -1102,6 +1138,8 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   const toggleListening = () => {
     // If always-on wake word is active, just trigger its awake window cleanly (zero mic fighting!)
     if (settings.wakeWord && wake.state === "listening") {
+      voicePriorityRef.current = true;
+      voiceQuietUntilRef.current = performance.now() + 8000;
       speech.stop();
       cue("wake", getSettings());
       setStatus({ tone: "loading", text: "Awake — speak your command now…" });
@@ -1112,9 +1150,13 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     if (!recognition) return;
     if (listening) {
       recognition.stop();
+      voicePriorityRef.current = false;
+      voiceQuietUntilRef.current = 0;
       setListening(false);
       return;
     }
+    voicePriorityRef.current = true;
+    voiceQuietUntilRef.current = performance.now() + 8000;
     speech.stop();
     cue("toggle", getSettings());
     setStatus({ tone: "loading", text: "Listening for a command…" });
@@ -1122,6 +1164,8 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       recognition.start();
       setListening(true);
     } catch {
+      voicePriorityRef.current = false;
+      voiceQuietUntilRef.current = 0;
       setListening(false);
     }
   };
@@ -1251,7 +1295,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       greetedRef.current = true;
       const gOn = getSettings().gestures;
       say(
-        gOn ? "SceneVoice started. Live mode and hand gestures are on." : "SceneVoice started. Live mode is on.",
+        gOn ? "Started. Live mode and hand gestures are on." : "Started. Live mode is on.",
         {
           status: "Started. Live mode and gestures active — say “Hi Scene Voice” followed by a command, or press Space.",
         }
