@@ -21,7 +21,7 @@ export const GESTURE_MAP = {
 
 const HOLD_MS = 380;
 const COOLDOWN_MS = 650;
-const FRAME_INTERVAL_MS = 95; // ~10.5 FPS keeps CPU usage light alongside camera & video
+const FRAME_INTERVAL_MS = 115; // ~8.7 FPS keeps gestures snappy with lower CPU contention during motion
 const SWIPE_WINDOW_MS = 380;
 const SWIPE_DELTA_X = 0.24;
 
@@ -86,6 +86,7 @@ export function useHandGestures({ enabled, videoRef, activeCamera, resumeLiveArm
     let holdStart = 0;
     let cooldownUntil = 0;
     let wristHistory = [];
+    let hadHand = false;
 
     const start = async () => {
       setStatus("loading");
@@ -132,9 +133,13 @@ export function useHandGestures({ enabled, videoRef, activeCamera, resumeLiveArm
           holdLabel = "";
           holdStart = 0;
           wristHistory = [];
-          setGestureState(null);
+          if (hadHand) {
+            hadHand = false;
+            setGestureState(null);
+          }
           return;
         }
+        hadHand = true;
 
         // Dynamic palm swipe detection using wrist X velocity (landmark 0)
         const wrist = landmarks[0];

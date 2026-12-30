@@ -70,6 +70,11 @@ export function clearSpeechEcho() {
   endedAt = 0;
 }
 
+export function isSpeechBusy() {
+  const synth = typeof window !== "undefined" ? window.speechSynthesis : null;
+  return Boolean(synth && (synth.speaking || synth.pending));
+}
+
 function splitSentences(text) {
   const parts = text.match(/[^.!?]+[.!?]+["”’)]*|[^.!?]+$/g) || [text];
   const chunks = [];

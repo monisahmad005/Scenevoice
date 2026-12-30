@@ -9,7 +9,7 @@ const MODEL_URLS = [
   "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
 ];
 
-const FRAME_MS = 120; // ~8.3 FPS for smooth pose tracking on laptop CPU/GPU
+const FRAME_MS = 145; // ~7 FPS balances responsive pose tracking with voice recognition headroom
 const VOTE_WINDOW = 5;
 const ANNOUNCE_COOLDOWN_MS = 3200;
 
@@ -71,6 +71,7 @@ export function useActivityTracker({ enabled, videoRef, activeCamera, onActivity
     let lastSpokenAction = "";
     let lastSpokenAt = 0;
     let warnedDetect = false;
+    let hadPose = false;
 
     const start = async () => {
       setStatus("loading");
@@ -118,9 +119,13 @@ export function useActivityTracker({ enabled, videoRef, activeCamera, onActivity
         if (!poses.length) {
           history = [];
           votes = [];
-          setPoseState(null);
+          if (hadPose) {
+            hadPose = false;
+            setPoseState(null);
+          }
           return;
         }
+        hadPose = true;
 
         // Track primary person (largest / most prominent skeleton)
         const primary = poses[0];

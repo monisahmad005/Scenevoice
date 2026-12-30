@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isEchoOfSpeech, matchWakeWord } from "./intents";
 import { clearSpeechEcho, getSpeechEchoInfo } from "./speech";
+import { isBargeInCommand } from "./voiceArbiter";
 
 const COMMAND_WINDOW_MS = 8000;
-const ECHO_COOLDOWN_MS = 250;
+const ECHO_COOLDOWN_MS = 450;
 const STITCH_WINDOW_MS = 2200; // stitch slow pauses like "hi scene" ... "voice"
 const CONFLICT_RELEASE_MS = 5500; // auto-release passive RMS meter if voice arrives but STT never responds
 
@@ -96,7 +97,7 @@ export function useWakeWord({
     let lastDraw = 0;
 
     navigator.mediaDevices
-      .getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, video: false })
+      .getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false })
       .then((s) => {
         if (cancelled) {
           s.getTracks().forEach((t) => t.stop());
@@ -230,7 +231,6 @@ export function useWakeWord({
           const now = performance.now();
           const echo = getSpeechEchoInfo();
           const inEchoWindow = echo.speaking || now - echo.endedAt < ECHO_COOLDOWN_MS;
-          const lowerTop = top.toLowerCase();
           const isAwake = now < awakeUntilRef.current;
 
           // Build stitched candidates (e.g. previous "hi scene" + current "voice")
@@ -243,8 +243,7 @@ export function useWakeWord({
             .find((m) => m.woke);
 
           if (inEchoWindow && !wakeHit) {
-            const isBargeIn = /\b(stop|quiet|silence|pause)\b/.test(lowerTop) && top.split(/\s+/).length <= 3;
-            if (isBargeIn) {
+            if (!isEchoOfSpeech(top, echo.lastText) && isBargeInCommand(top)) {
               setLastHeard(top);
               setInterim("");
               onCommandRef.current?.([top]);
