@@ -1,5 +1,9 @@
 """Canned scenes for UI work without models (USE_MOCK=true). Not used in the real build."""
 
+# Overview: Deterministic stand-in for pipeline.py and models.py when USE_MOCK=true.
+# Role: Lets frontend development, NDJSON streaming tests, TTS cadence tuning, and unit tests
+# exercise the exact response schema using only stdlib + spatial.py (no torch/cv2/weights).
+
 from __future__ import annotations
 
 import copy
@@ -11,6 +15,8 @@ from typing import Iterator, Optional
 
 import spatial
 
+# Canned scenes in [x, y, w, h] pixel coordinates assuming a 1024x576 virtual frame.
+# Alternates between an indoor scene (no text -> gated OCR) and an outdoor/exit-sign scene.
 SCENES = [
     {
         "objects": [
@@ -31,12 +37,14 @@ SCENES = [
     },
 ]
 
+# Guards round-robin _index updates under concurrent FastAPI requests.
 _lock = threading.Lock()
 _index = 0
 _tracker = spatial.SceneTracker(confirm_frames=1)
 
 
 def model_status() -> dict:
+    """Return synthetic /health slot metadata matching models.status()."""
     return {
         "detector": {"label": "Mock YOLO11n", "model": "mock", "engine": "mock", "state": "ready", "load_ms": 0, "error": None},
         "ocr": {"label": "Mock RapidOCR", "model": "mock", "engine": "mock", "state": "ready", "load_ms": 0, "error": None},
@@ -47,6 +55,7 @@ def model_status() -> dict:
 
 
 def _enrich_scene(scene: dict, *, live: bool = False, question: Optional[str] = None) -> dict:
+    """Enrich canned detections with real spatial geometry, tracking, and heuristic depth."""
     frame_w, frame_h = 1024, 576
     objects = []
     for obj in scene["objects"]:
@@ -56,6 +65,7 @@ def _enrich_scene(scene: dict, *, live: bool = False, question: Optional[str] = 
     events = []
     if live:
         objects, events = _tracker.update(objects)
+    # Passing image=None exercises spatial.py's pure-Python depth-grid fallback (no cv2/numpy).
     depth_grid = spatial.estimate_depth_grid(None, objects, frame_w, frame_h, 24, 14)
     description = scene["description"]
     if question:
@@ -83,12 +93,15 @@ def _enrich_scene(scene: dict, *, live: bool = False, question: Optional[str] = 
 
 
 def reset_tracker() -> None:
+    """Reset the mock SceneTracker state to mirror pipeline.reset_tracker()."""
     _tracker.reset()
 
 
 def next_scene(*, live: bool = False, question: Optional[str] = None) -> dict:
+    """Return the next canned scene round-robin, simulating latency for non-live scans."""
     global _index
     if not live:
+        # Artificial 150-350 ms delay lets UI loading spinners/progress states be exercised.
         time.sleep(random.uniform(0.15, 0.35))
     with _lock:
         scene = copy.deepcopy(SCENES[_index % len(SCENES)])
@@ -97,12 +110,14 @@ def next_scene(*, live: bool = False, question: Optional[str] = None) -> dict:
 
 
 def stream_scene(*, live: bool = False, question: Optional[str] = None) -> Iterator[dict]:
+    """Yield progressive NDJSON events mirroring pipeline.analyze_stream()'s contract."""
     result = next_scene(live=live, question=question)
     yield {"event": "meta", "scan_id": result["scan_id"], "tasks": result["tasks"], "frame": result["frame"], "cache_hit": False, "enhanced": False}
     if not live:
         time.sleep(0.08)
     yield {"event": "objects", "scan_id": result["scan_id"], "objects": result["objects"], "depth_grid": result["depth_grid"], "depth_engine": result["depth_engine"], "events": result["events"], "processing_ms": {"decode": 8, "objects": 95, "depth": 12}}
     if not live:
+        # Stagger text and final events so frontend progressive speech queueing is observable.
         time.sleep(0.10)
         yield {"event": "text", "scan_id": result["scan_id"], "text": result["text"], "ocr_skipped": result["ocr_skipped"], "ocr_engine": result["ocr_engine"], "processing_ms": {"decode": 8, "objects": 95, "depth": 12, "text": 110}}
         time.sleep(0.12)

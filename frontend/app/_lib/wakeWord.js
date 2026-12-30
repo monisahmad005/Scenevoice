@@ -9,6 +9,10 @@ const COMMAND_WINDOW_MS = 8000;
 const ECHO_COOLDOWN_MS = 450;
 const STITCH_WINDOW_MS = 2200; // stitch slow pauses like "hi scene" ... "voice"
 const CONFLICT_RELEASE_MS = 5500; // auto-release passive RMS meter if voice arrives but STT never responds
+// Note: COMMAND_WINDOW_MS keeps the post-wake quiet window open 8 s for follow-up commands;
+// ECHO_COOLDOWN_MS guards against trailing speaker echo after TTS ends (only barge-in passes).
+// Web Speech runs with continuous=true, interimResults=true, maxAlternatives=5 (for pickBestIntent),
+// 180 ms normal restart delay, and exponential error backoff 200 ms -> 3000 ms (x1.5).
 
 /**
  * Always-on hands-free Wake Word listener with self-healing SpeechRecognition:
@@ -254,6 +258,8 @@ export function useWakeWord({
 
           if (!result.isFinal) {
             setInterim(top);
+            // Fire bare wake-ups early from interim text (1.1 s debounce) for snappier response,
+            // while wake+command phrases wait for isFinal so the trailing command isn't truncated.
             if (wakeHit && !wakeHit.command && !isAwake && now - lastWakeFireRef.current > 1100) {
               lastWakeFireRef.current = now;
               prevShortUtteranceRef.current = { text: "", at: 0 };
@@ -285,6 +291,7 @@ export function useWakeWord({
             exitAwake();
             onCommandRef.current?.(alternatives);
           } else if (top.split(/\s+/).length <= 3) {
+            // Buffer short final fragments (e.g. "hi scene") so a paused "voice" can stitch within STITCH_WINDOW_MS.
             prevShortUtteranceRef.current = { text: top, at: now };
           } else {
             prevShortUtteranceRef.current = { text: "", at: 0 };

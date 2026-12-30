@@ -3,6 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import { loadVisionTask, withQuietMediaPipeSync } from "./quietMediaPipe";
 
+/*
+ * Role: Client hook running MediaPipe GestureRecognizer (gesture_recognizer, float16, VIDEO mode, numHands: 1)
+ *   for coarse, blind-friendly gestures plus dynamic horizontal wrist swipes (landmark 0).
+ * Timing & thresholds: ~8.7 FPS (115 ms); static gestures require confidence >= 0.60 and a 380 ms hold-to-confirm
+ *   (rendered as a radial ring) to prevent accidental triggers; swipes need >= 0.24 normalized X displacement
+ *   within 380 ms (>= 3 samples). Both share a 650 ms cooldown.
+ * Contextual override: Open_Palm triggers "resume_live" instead of "stop" when resumeLiveArmedRef is true.
+ */
 const MODEL_URLS = [
   "/models/gesture_recognizer.task",
   "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
@@ -118,6 +126,7 @@ export function useHandGestures({ enabled, videoRef, activeCamera, resumeLiveArm
         if (video.currentTime === lastVideoTime) return;
         lastVideoTime = video.currentTime;
 
+        // MediaPipe VIDEO mode requires strictly increasing integer timestamps per detect/recognize call.
         const ts = Math.max(lastTs + 1, Math.round(now));
         lastTs = ts;
 
@@ -174,6 +183,7 @@ export function useHandGestures({ enabled, videoRef, activeCamera, resumeLiveArm
           return;
         }
 
+        // Read via ref so arming/disarming resume_live never tears down the RAF loop or rebinds the recognizer.
         const isOpenResume = category === "Open_Palm" && resumeLiveArmedRef.current;
         const action = isOpenResume ? "resume_live" : mapped.action;
         const actionLabel = isOpenResume ? "Resume live" : mapped.label;

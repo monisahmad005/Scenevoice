@@ -1,6 +1,17 @@
 // Pure JS facial expression classification logic from MediaPipe FaceLandmarker blendshapes.
 // Zero browser globals so it can be unit-tested with `node --test`.
 
+/*
+ * Role: Pure heuristic classifier mapping ARKit-compatible MediaPipe faceBlendshapes (0..1) to
+ *   "smiling" | "angry" | "neutral", plus face bounding box and horizontal zone (<0.36 left, >0.64 right).
+ * Scoring:
+ *   - smileScore = avg(mouthSmile) + 0.12*avg(cheekSquint) - (browDown > 0.55 ? 0.18 : 0).
+ *   - angryScore = max(angryBase, wideEyeScore), where rawAngry weights browDown (0.55),
+ *     mouthFrown (0.20), noseSneer (0.15), mouthPress (0.10), plus eyeSquint boost when browDown >= 0.22;
+ *     wideEyeScore triggers on eyeWide >= 0.38 only when not smiling (smileAvg < 0.32).
+ * Decision margin: smiling requires >= 0.36 and beating angryScore by +0.05; angry requires >= 0.34
+ *   and smileAvg < 0.40 so excited wide-eyed smiles stay classified as smiling.
+ */
 function getScore(blendshapes, name) {
   if (!Array.isArray(blendshapes)) return 0;
   const hit = blendshapes.find((c) => c.categoryName === name);

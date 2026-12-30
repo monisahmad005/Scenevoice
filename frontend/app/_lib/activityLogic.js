@@ -1,6 +1,12 @@
 // Pure JS human pose & activity classification logic (no browser globals).
 // Unit-tested with `node --test` against synthetic MediaPipe 33-point landmarks.
 
+/*
+ * Role: Pure rule-based classifier over MediaPipe PoseLandmarker 33-point normalized landmarks (x, y in [0, 1]).
+ * Precedence (safety-first): fallen -> waving -> both_hands_up -> raising_right/left_hand
+ *   -> reaching_out -> approaching / moving_away / walking_left/right -> bending_down -> sitting -> standing.
+ * Horizontal zones use frame thirds (< 0.36 left, > 0.64 right, else center) anchored at hip midpoint (or shoulder fallback).
+ */
 function dist(a, b) {
   if (!a || !b) return 0;
   return Math.hypot((a.x || 0) - (b.x || 0), (a.y || 0) - (b.y || 0));
@@ -107,6 +113,7 @@ export function classifyPoseActivity(landmarks, history = [], now = 0) {
   const torsoDx = shoulderMid.x - hipMid.x;
   const torsoDy = hipMid.y - shoulderMid.y; // positive when upright
   const torsoH = Math.max(0.05, Math.hypot(torsoDx, torsoDy));
+  // Angle from vertical (0 deg = upright, 90 deg = horizontal): >= 58 deg flags a fall, 30..58 deg flags bending.
   const torsoAngleDeg = (Math.atan2(Math.abs(torsoDx), Math.max(0.001, torsoDy)) * 180) / Math.PI;
 
   const sample = {
@@ -146,6 +153,7 @@ export function classifyPoseActivity(landmarks, history = [], now = 0) {
         prevSign = sign;
       }
     }
+    // Scale travel by shoulderSpan so waving stays distance-invariant; 0.014 dx filters landmark jitter.
     return reversals >= 1 && totalTravel >= shoulderSpan * 0.42;
   };
 

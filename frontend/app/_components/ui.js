@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * Shared accessible UI primitives styled via semantic CSS variables from `globals.css`.
+ * Enforces generous touch targets (min 48 px), WAI-ARIA roles, arrow-key navigation,
+ * and native `<dialog>` focus trapping.
+ */
+
 import { useEffect, useId, useRef } from "react";
 import { X } from "lucide-react";
 
@@ -107,6 +113,7 @@ export function Segmented({ label, value, options, onChange, size = "md", classN
   );
 }
 
+// Accessible toggle linking label + optional description via `useId` / `aria-describedby`.
 export function Switch({ checked, onChange, label, description }) {
   const id = useId();
   return (
@@ -172,6 +179,8 @@ export function Dot({ tone = "ok", pulse }) {
 }
 
 /** Accessible modal built on the native <dialog> element (focus trap + Escape for free). */
+// Intercepts `onCancel` (Escape) and backdrop clicks (`event.target === ref.current`) so React
+// controls closing cleanly instead of desyncing `open` state with native dialog dismissal.
 export function Modal({ open, onClose, title, description, icon: Icon, children, footer, wide }) {
   const ref = useRef(null);
   const titleId = useId();

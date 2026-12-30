@@ -1,9 +1,16 @@
 "use client";
 
+/**
+ * On-device backend pipeline diagnostics card: lists model readiness, hardware/memory info,
+ * per-stage latency breakdown bar (`Detect`, `Depth`, `Read`, `Describe`), cache/OCR-gating
+ * flags, session KPIs, and an evaluation CSV export link.
+ */
+
 import { Cpu, Download, Eye, Layers, Mic, ScanText, Sparkles, Zap } from "lucide-react";
 import { STATS_EXPORT_URL } from "../_lib/api";
 import { Dot, SectionTitle, cx } from "./ui";
 
+// Stage bar segments aligned with the app's color legend (sky=detect, mint=depth, amber=OCR, iris=VLM).
 const STAGES = [
   { key: "objects", label: "Detect", color: "bg-[#56B4E9]" },
   { key: "depth", label: "Depth", color: "bg-accent" },
@@ -19,6 +26,7 @@ const MODEL_META = {
   stt: { icon: Mic, role: "Offline STT (optional)" },
 };
 
+// Maps backend model lifecycle states to status dot tones and labels (`Lazy` = loads on first use).
 function stateInfo(model) {
   switch (model?.state) {
     case "ready":

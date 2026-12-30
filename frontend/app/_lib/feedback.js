@@ -2,6 +2,10 @@
 
 // Non-speech feedback: short "earcons" (Web Audio tones) and vibration.
 // Distinct patterns confirm capture, wake word, hand gestures, hazards, and errors immediately.
+//
+// Shares a lazy singleton AudioContext (also reused by spatialAudio.js) and resumes it when
+// suspended by browser autoplay policy. Oscillator gain ramps from/to 0.0001 (never 0, which throws
+// in exponentialRampToValueAtTime) with a 12 ms attack to avoid audible clicks/pops.
 
 let context = null;
 

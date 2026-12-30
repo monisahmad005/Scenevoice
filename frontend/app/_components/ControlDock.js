@@ -1,5 +1,12 @@
 "use client";
 
+/**
+ * Primary action surface for SceneVoice:
+ * - Full-width Describe CTA (`Space`), live wake/mic diagnostic strip, and active find banner.
+ * - 9-button control grid exposing OCR, speech playback, live/activity tracking, voice, wake word, and gestures.
+ * - Detail-level segmented switch (`Brief` / `Detailed`) plus a fixed mobile-only bottom quick-action bar.
+ */
+
 import {
   Activity,
   AudioLines,
@@ -22,6 +29,8 @@ import {
 } from "lucide-react";
 import { Segmented, ToolButton, cx } from "./ui";
 
+// Uses `aria-disabled` instead of `disabled` while busy so screen-reader and keyboard focus
+// stay anchored on the button; `aria-describedby` links the dynamic status hint text.
 function DescribeButton({ busy, busyLabel, onDescribe, compact }) {
   return (
     <button
@@ -249,6 +258,7 @@ export default function ControlDock(props) {
         </div>
       </section>
 
+      {/* Fixed mobile-only quick-action dock (hidden on lg+) keeping core controls thumb-reachable. */}
       <nav
         aria-label="Quick actions"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-bg/90 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur-lg lg:hidden"

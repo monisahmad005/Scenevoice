@@ -1,6 +1,17 @@
 // Fuzzy phonetic wake-word matcher & natural-language voice intent engine.
 // Pure JS (zero browser globals) so every rule is unit-tested with `node --test`.
 
+/*
+ * Wake matching pipeline:
+ *   1. Exact longest-first word-boundary check across DEFAULT_WAKE_ALIASES + custom phrase variants.
+ *   2. Sliding 1-2 token phoneticKey() + Levenshtein similarity across the first 10 tokens
+ *      (threshold 0.66 after a greeting token with len >= 4, else 0.78 with len >= 5).
+ * Echo suppression: rejects TTS overlap (>= 75% content-word overlap or substring) while ignoring
+ *   short utterances (< 5 chars or < 3 content words) so brief barge-in commands like "stop" pass.
+ * NLU precedence: mode toggles ("stop live") -> audio sweep -> shutdown/sleep -> volume/speed
+ *   ("too quiet" must beat "quiet" -> stop) -> speech transport -> camera -> head/expression/activity
+ *   -> find -> spatial -> verbosity -> OCR -> help -> describe -> explicit ask -> BoW -> open VLM ask.
+ */
 // ---- Text normalization & phonetic helpers ------------------------------------------
 
 const DEFAULT_WAKE_ALIASES = [
@@ -128,6 +139,8 @@ function repairStt(text) {
     .replace(/\bloud er\b/g, "louder");
 }
 
+// Lightweight Soundex-style folding: collapses sound-alike consonants/vowels (s/c/z, v/w, b/p, d/t, g/k/q)
+// and duplicate letters so South Asian/British/US accent transcriptions align closely.
 function phoneticKey(str) {
   return normalize(str)
     .replace(/\s+/g, "")
@@ -144,6 +157,7 @@ function phoneticKey(str) {
     .replace(/(.)\1+/g, "$1");
 }
 
+// Space-optimized Levenshtein edit distance using a single rolling row (O(n) space, O(m*n) time).
 function levenshtein(a, b) {
   const m = a.length;
   const n = b.length;
@@ -225,6 +239,7 @@ export function matchWakeWord(transcript, customPhrase = "hi scene voice") {
       const chunkPhon = phoneticKey(chunk);
       for (const target of coreTargets) {
         const score = similarity(chunkPhon, target);
+        // Relax similarity to 0.66 after a greeting token ("hi/hey/ok ..."), keeping bare matches stricter (0.78).
         const threshold = hasGreeting ? 0.66 : 0.78;
         if (score >= threshold) {
           const rest = tokens.slice(startIdx + span).join(" ").trim();

@@ -1,3 +1,6 @@
+// Unit tests for narration.js (composeChange): verifies live-mode event precedence
+// (new objects ahead of zone changes, and approaching warnings combined with new objects).
+// Run from frontend/: node --test app/_lib/narration.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
 import { composeChange } from "./narration.js";

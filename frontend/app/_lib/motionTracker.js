@@ -5,6 +5,11 @@ import { useEffect, useRef, useState } from "react";
 // Zero-download, 100% offline real-time pixel motion tracker.
 // Runs on a tiny 64x36 offscreen canvas (~0.3 ms/frame) so movement direction and
 // active zone tracking always work even without backend calls or external models.
+//
+// Algorithm: converts RGBA frames via integer BT.601 luma ((77R + 150G + 29B) >> 8) and counts
+// pixels with |delta| >= 28. Ratios < 0.018 are ignored as sensor noise; > 0.68 are flagged as
+// global camera pan/shake. Direction uses centroid dx >= +/-0.14 across a 750 ms window (>= 3 samples).
+// Event emission requires ratio >= 0.055 with 3.5 s same-zone / 2.0 s zone-change cooldown.
 
 const W = 64;
 const H = 36;

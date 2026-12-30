@@ -16,6 +16,9 @@ export default function RadarWidget({ result, findTarget = "" }) {
   const frame = result?.frame;
   const target = (findTarget || "").toLowerCase().trim();
 
+  // Cap to 12 blips to keep the SVG readable; map normalized horizontal center `cx` in [0, 1]
+  // to azimuth angle [-0.32π, +0.32π] (~±57.6°) and distance [0.6m, 8m] to radius [0..112px].
+  // Polar-to-SVG centered on user origin (150, 136) pointing upward: x = cx0 + sin(θ)·r, y = cy0 - cos(θ)·r.
   const blips = objects.slice(0, 12).map((obj, idx) => {
     const where = position(obj.box, frame, obj.position);
     const [bx = 0, , bw = 0] = obj.box || [];
@@ -41,6 +44,7 @@ export default function RadarWidget({ result, findTarget = "" }) {
     };
   });
 
+  // Concise screen-reader alternative exposed via `role="img"` + `aria-label` on the SVG.
   const summary = blips.length
     ? `Spatial radar showing ${blips.length} objects: ${blips
         .slice(0, 4)

@@ -4,6 +4,14 @@ import { useEffect, useRef, useState } from "react";
 import { activityShortLabel, classifyPoseActivity, describeActivity } from "./activityLogic";
 import { loadVisionTask, withQuietMediaPipeSync } from "./quietMediaPipe";
 
+/*
+ * Role: Client hook running MediaPipe PoseLandmarker (pose_landmarker_lite, float16, VIDEO mode)
+ *   for up to 2 skeletons, feeding the primary person into classifyPoseActivity().
+ * Cadence & gating: ~7 FPS (145 ms) leaves CPU headroom for STT; sliding sample history retains 1.4 s
+ *   (wider than the 950 ms waving window); 5-frame majority vote suppresses single-frame flicker.
+ * Speech triggers: safety alerts (fallen, approaching) need 2/5 votes & 2.2 s cooldown; routine
+ *   actions need 3/5 votes & 3.2 s cooldown, repeating the same action only after 6 s.
+ */
 const MODEL_URLS = [
   "/models/pose_landmarker_lite.task",
   "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
@@ -101,6 +109,7 @@ export function useActivityTracker({ enabled, videoRef, activeCamera, onActivity
         if (video.currentTime === lastVideoTime) return;
         lastVideoTime = video.currentTime;
 
+        // MediaPipe VIDEO mode requires strictly increasing integer timestamps; clamp prevents clock jitter crashes.
         const ts = Math.max(lastTs + 1, Math.round(now));
         lastTs = ts;
 

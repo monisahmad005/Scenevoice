@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * Application header bar: skip-to-controls link for keyboard/screen-reader users, `LogoMark`,
+ * wake-word pill with live mic-level meter, backend readiness summary, optional sleep/power
+ * button (returns to `WakeScreen`), Help (`?`), and Settings actions.
+ */
+
 import { CircleHelp, Ear, MicOff, Power, Settings2 } from "lucide-react";
 import { Dot, IconButton, cx } from "./ui";
 
@@ -21,6 +27,8 @@ export function LogoMark({ className = "h-10 w-10" }) {
   );
 }
 
+// Summarizes backend model health; excludes optional offline `stt` and disabled models
+// so an unused model never prevents the status pill from showing "Ready".
 export function serviceSummary(health) {
   if (!health) return { tone: "idle", text: "Connecting", detail: "Checking the scene service" };
   if (!health.online) return { tone: "danger", text: "Service offline", detail: "Start the backend on port 8000" };

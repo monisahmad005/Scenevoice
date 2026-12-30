@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * Accessible modal dialogs (`SettingsDialog`, `HelpDialog`, `WelcomeDialog`) built on native `<dialog>`.
+ * Also exports the canonical keyboard, voice-command, and hand-gesture reference tables so the UI
+ * stays in sync with the shortcuts and intents wired in `SceneApp`.
+ */
+
 import { Accessibility, Brain, Camera, CircleHelp, Contrast, Ear, Hand, Keyboard, Mic, Moon, Play, RotateCcw, ScanEye, Settings2, Sun, Undo2 } from "lucide-react";
 import { forget, resetProfile, useProfile } from "../_lib/adaptive";
 import { updateSettings, useSettings } from "../_lib/settings";
@@ -56,12 +62,14 @@ export const HAND_GESTURES = [
   { pose: "Swipe right / left", action: "3D sweep / toggle detail" },
 ];
 
+// Swatch hex triplets mirror the theme variables in globals.css (bg, surface, accent).
 const THEMES = [
   { id: "midnight", label: "Midnight", icon: Moon, swatch: ["#070b14", "#141c30", "#4fe3c1"] },
   { id: "daylight", label: "Daylight", icon: Sun, swatch: ["#f3f5f9", "#ffffff", "#0a7a64"] },
   { id: "contrast", label: "High contrast", icon: Contrast, swatch: ["#000000", "#000000", "#ffe600"] },
 ];
 
+// Regional English tags help browser SpeechRecognition match local/South Asian accents.
 const SPEECH_LANGS = [
   { value: "en-GB", label: "English (UK / Pakistan / Commonwealth)" },
   { value: "en-PK", label: "English (Pakistan)" },
@@ -79,6 +87,8 @@ function Group({ title, children }) {
   );
 }
 
+// All preferences and adaptive learning adjustments persist locally on-device (`localStorage`),
+// with per-item undo and full reset controls for transparent personalisation.
 export function SettingsDialog({ open, onClose }) {
   const settings = useSettings();
   const voices = useVoices();
@@ -358,6 +368,7 @@ export function SettingsDialog({ open, onClose }) {
   );
 }
 
+// Two-column accessible reference dialog covering keyboard, voice, hand/touch gestures, and safety caveats.
 export function HelpDialog({ open, onClose, onSpeakHelp }) {
   return (
     <Modal
@@ -435,6 +446,8 @@ export function HelpDialog({ open, onClose, onSpeakHelp }) {
   );
 }
 
+// Onboarding modal featuring a screen-reader switch that disables built-in TTS (`speak: false`)
+// while keeping `aria-live` announcements active so screen readers never talk over SceneVoice.
 export function WelcomeDialog({ open, onStart, onClose }) {
   const settings = useSettings();
   const steps = [

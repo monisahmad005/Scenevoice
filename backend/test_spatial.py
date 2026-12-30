@@ -1,5 +1,9 @@
 """Unit tests for SceneVoice backend spatial logic and mock FastAPI endpoints."""
 
+# Overview: Dependency-free unittest suite covering spatial geometry, tracking, caching,
+# OCR cleanup, prompt grounding, heuristic depth, and mock FastAPI endpoint contracts.
+# Runs with Python stdlib alone (no torch, cv2, or model weights needed).
+
 import json
 import os
 import unittest
@@ -8,13 +12,17 @@ import spatial
 
 
 class TestSpatialLogic(unittest.TestCase):
+    """Verify pure-Python spatial, tracking, caching, and grounding invariants."""
+
     def test_class_thresholds_favor_hazards_over_clutter(self):
+        # Negative CONF_DELTA boosts safety recall; positive delta suppresses indoor clutter.
         self.assertLess(spatial.class_threshold("car", 0.35), 0.35)
         self.assertLess(spatial.class_threshold("person", 0.35), 0.35)
         self.assertGreater(spatial.class_threshold("remote", 0.35), 0.40)
         self.assertGreater(spatial.class_threshold("book", 0.35), 0.40)
 
     def test_distance_and_clock_direction(self):
+        # Pinhole distance must decrease for taller boxes, and cx maps onto 10..2 o'clock.
         close_person = spatial.estimate_position("person", [400, 50, 220, 510], 1024, 576)
         far_person = spatial.estimate_position("person", [10, 200, 40, 80], 1024, 576)
         self.assertLess(close_person["distance_m"], far_person["distance_m"])
@@ -23,6 +31,7 @@ class TestSpatialLogic(unittest.TestCase):
         self.assertEqual(far_person["clock"], "10 o'clock")
 
     def test_tracker_confirms_after_two_frames_and_detects_approach(self):
+        # Verifies temporal consensus suppresses 1-frame noise except for close, confident hazards.
         tracker = spatial.SceneTracker(iou_threshold=0.25, confirm_frames=2)
         obj1 = {
             "label": "chair",
@@ -61,6 +70,7 @@ class TestSpatialLogic(unittest.TestCase):
         self.assertTrue(any(e["type"] == "approaching" for e in ev_car2))
 
     def test_tracker_zone_change_activity_and_departure(self):
+        # Exercises the full track lifecycle: centroid re-association, zone cross, fall posture, expiry.
         tracker = spatial.SceneTracker(iou_threshold=0.25, confirm_frames=1, max_age_s=2.0)
         p_left = {
             "label": "person",
@@ -99,6 +109,7 @@ class TestSpatialLogic(unittest.TestCase):
         self.assertTrue(any(e["type"] == "departed" and e["label"] == "person" for e in ev4))
 
     def test_frame_cache_hamming_and_ttl(self):
+        # 1-bit flip hits within max_hamming=2; 8-bit flip misses; expired entry (>ttl_s) misses.
         cache = spatial.FrameCache(ttl_s=5.0, max_hamming=2)
         cache.put(0b11110000, "objects|live=0|q=", {"ok": True}, now=10.0)
         self.assertIsNotNone(cache.get(0b11110001, "objects|live=0|q=", now=12.0))
@@ -106,6 +117,7 @@ class TestSpatialLogic(unittest.TestCase):
         self.assertIsNone(cache.get(0b11110000, "objects|live=0|q=", now=20.0))
 
     def test_clean_ocr_lines_dedups_and_strips_noise(self):
+        # Drops punctuation-only lines and substring duplicates ("EXIT" inside "EMERGENCY EXIT").
         raw = [
             {"value": "---", "confidence": 0.9, "box": [0, 0, 10, 10]},
             {"value": "EMERGENCY EXIT", "confidence": 0.95, "box": [10, 10, 100, 20]},
@@ -116,6 +128,7 @@ class TestSpatialLogic(unittest.TestCase):
         self.assertEqual([c["value"] for c in cleaned], ["EMERGENCY EXIT", "Push to open"])
 
     def test_template_description_ranks_hazard_before_counts(self):
+        # A single close car must be spoken before three far chairs.
         objects = [
             {"label": "chair", "confidence": 0.9, "box": [0, 0, 40, 40], "position": {"horizontal": "right", "distance": "far", "distance_m": 6.0}},
             {"label": "chair", "confidence": 0.9, "box": [50, 0, 40, 40], "position": {"horizontal": "right", "distance": "far", "distance_m": 6.5}},
@@ -126,6 +139,7 @@ class TestSpatialLogic(unittest.TestCase):
         self.assertTrue(desc.lower().startswith("a car"))
 
     def test_build_vlm_prompt_grounds_objects_and_text(self):
+        # Ensures verified detections, OCR text, and user question are all injected into the prompt.
         objects = [{"label": "bottle", "confidence": 0.9, "position": {"horizontal": "left", "distance_m": 1.2}}]
         text = [{"value": "ASPIRIN 500mg"}]
         prompt = spatial.build_vlm_prompt(objects, text, question="What medicine is this?")
@@ -134,6 +148,7 @@ class TestSpatialLogic(unittest.TestCase):
         self.assertIn("What medicine is this?", prompt)
 
     def test_depth_grid_shape_and_bounds(self):
+        # Confirms pure-Python fallback grid returns [grid_h][grid_w] values normalized to [0.0, 1.0].
         objects = [{"label": "cup", "box": [100, 100, 120, 120], "position": {"distance_m": 1.0}}]
         grid = spatial.estimate_depth_grid(None, objects, 1024, 576, 24, 14)
         self.assertEqual(len(grid), 14)
@@ -142,7 +157,10 @@ class TestSpatialLogic(unittest.TestCase):
 
 
 class TestMockEndpoints(unittest.TestCase):
+    """Verify FastAPI route integration and NDJSON event ordering in USE_MOCK mode."""
+
     def test_mock_stream_and_stats_export(self):
+        # Reload config/main after setting USE_MOCK=true so main skips importing torch/cv2.
         os.environ["USE_MOCK"] = "true"
         import importlib
         import config

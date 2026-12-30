@@ -1,3 +1,6 @@
+// Unit tests for activityLogic.js (classifyPoseActivity): verifies baseline standing,
+// hand-raise/waving oscillation, fall angle, bending, sitting, lateral walk, and approaching scale.
+// Run from frontend/: node --test app/_lib/activityLogic.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyPoseActivity } from "./activityLogic.js";

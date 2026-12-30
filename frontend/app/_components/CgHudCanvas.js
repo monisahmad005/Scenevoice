@@ -1,5 +1,19 @@
 "use client";
 
+/**
+ * Canvas 2D HUD overlay drawn atop the viewfinder (aligned to `object-contain` video/image).
+ * Color legend:
+ * - Objects: rotating `BOX_COLORS` palette; `#ffe600` yellow = find target; `#ff5c72` red = approaching hazard.
+ *   Unconfirmed tracks (`confirmed === false`) render dashed at 55% alpha.
+ * - OCR text boxes: `#FFC76A` amber dashed outline with translucent fill.
+ * - Depth heatmap: blue (far) -> cyan/green (mid) -> orange/red (near).
+ * - Motion fallback: `#ffd84d` yellow dashed region + direction arrow (only when no pose skeleton exists).
+ * - Pose skeleton: `#b3a6ff` iris (primary person), `#56b4e9` sky (secondary), `#ff5c72` red (fallen/approaching),
+ *   `#ffd84d` wrists.
+ * - Expression & head pose: `#2bc48a` green (smiling), `#ff5c72` red (angry), `#56b4e9` sky (head arrow/pill).
+ * - Hand gestures: `#4fe3c1` mint skeleton + palm dwell progress ring, `#ffd84d` wrist & fingertips.
+ */
+
 import { useEffect, useRef } from "react";
 import { BOX_COLORS, position } from "../_lib/narration";
 
@@ -21,6 +35,8 @@ const POSE_CONNECTIONS = [
   [15, 17], [15, 19], [16, 18], [16, 20],
 ];
 
+// Piecewise-linear RGBA ramp for normalized depth proximity in [0, 1] (far -> near).
+// Alpha rises with proximity so nearby obstacles draw stronger visual emphasis.
 function heatColor(value) {
   const v = Math.max(0, Math.min(1, value));
   if (v < 0.33) {
@@ -35,6 +51,8 @@ function heatColor(value) {
   return [255, Math.round(175 - t * 105), Math.round(45 + t * 40), 0.4 + t * 0.18];
 }
 
+// Renders the coarse backend depth grid onto an offscreen canvas, then blits it with
+// high-quality bilinear smoothing across the fitted frame rectangle (destX..destW).
 function drawDepthHeatmap(ctx, grid, destX, destY, destW, destH) {
   if (!Array.isArray(grid) || !grid.length || !Array.isArray(grid[0])) return;
   const gh = grid.length;
@@ -63,6 +81,8 @@ function drawDepthHeatmap(ctx, grid, destX, destY, destW, destH) {
   ctx.restore();
 }
 
+// Offline pixel-diff motion box using normalized [0..1] coordinates mapped into the frame rect,
+// with a centered horizontal arrow showing left/right movement direction.
 function drawMotionRegion(ctx, motionState, destX, destY, destW, destH) {
   if (!motionState?.active || !motionState.box) return;
   const { x, y, w, h } = motionState.box;
@@ -93,6 +113,8 @@ function drawMotionRegion(ctx, motionState, destX, destY, destW, destH) {
   ctx.restore();
 }
 
+// Draws normalized MediaPipe 33-point pose skeletons; joints with visibility < 0.25 are skipped
+// to avoid jittery occluded limbs, and wrists (15, 16) are tinted yellow for waving clarity.
 function drawPoseOverlay(ctx, poseState, destX, destY, destW, destH) {
   const poses = poseState?.poses;
   if (!poses?.length) return;
@@ -152,6 +174,8 @@ function drawPoseOverlay(ctx, poseState, destX, destY, destW, destH) {
   ctx.restore();
 }
 
+// Draws the 21-point MediaPipe hand skeleton and a palm-centered dwell progress ring
+// (starting at 12 o'clock, -π/2) while a static hold gesture charges toward activation.
 function drawHandOverlay(ctx, gestureState, destX, destY, destW, destH) {
   const landmarks = gestureState?.landmarks;
   if (!landmarks?.length) return;
@@ -206,6 +230,9 @@ function drawHandOverlay(ctx, gestureState, destX, destY, destW, destH) {
   ctx.restore();
 }
 
+// Draws face bounding boxes only for non-neutral expressions (`smiling`/`angry`) or off-center
+// head pose. Projects normalized yaw/pitch into a nose-tip vector arrow and flips label pills
+// inside the box when near the top or bottom edge of the fitted frame.
 function drawExpressionOverlay(ctx, expressionState, destX, destY, destW, destH) {
   const faces = expressionState?.faces;
   if (!faces?.length) return;
@@ -300,6 +327,7 @@ function drawExpressionOverlay(ctx, expressionState, destX, destY, destW, destH)
   ctx.restore();
 }
 
+// Draws all enabled HUD layers onto a DPR-capped Canvas 2D element synced to container resizes.
 export default function CgHudCanvas({ overlay, hudMode = "all", highlight = null, findTarget = "", gestureState = null, poseState = null, motionState = null, expressionState = null }) {
   const canvasRef = useRef(null);
 
@@ -313,6 +341,7 @@ export default function CgHudCanvas({ overlay, hudMode = "all", highlight = null
       const cw = parent.clientWidth;
       const ch = parent.clientHeight;
       if (!cw || !ch) return;
+      // Cap devicePixelRatio at 2 for crisp HiDPI lines without excessive GPU fill cost.
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
         canvas.width = Math.round(cw * dpr);
@@ -322,6 +351,8 @@ export default function CgHudCanvas({ overlay, hudMode = "all", highlight = null
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cw, ch);
 
+      // Compute letterbox-aware transform matching CSS `object-contain`:
+      // frame pixel coords map to (dx + x * scale, dy + y * scale) and normalized [0..1] to (dx + x * dw, dy + y * dh).
       const frame = overlay?.frame || { w: 16, h: 9 };
       const scale = Math.min(cw / frame.w, ch / frame.h);
       const dw = frame.w * scale;
