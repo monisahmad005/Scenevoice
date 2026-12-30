@@ -1,5 +1,10 @@
 // Pure JS arbitration rules preventing background camera announcements from
 // drowning out the microphone while the user wakes SceneVoice or speaks a command.
+//
+// shouldSpeakAmbient() priority order: busy (suppresses even critical during capture)
+//   > critical (breaks through voicePriority/speaking/gap) > voicePriority (quiet window while
+//   awake/listening for a command) > active speech (unless allowQueue) > 2.2 s ambient cooldown gap.
+// isBargeInCommand() stays <= 4 words and rejects "stop sign" to avoid TTS self-interruption.
 
 export const AMBIENT_SPEECH_GAP_MS = 2200;
 

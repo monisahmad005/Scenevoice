@@ -5,6 +5,11 @@
 // which Emscripten routes to console.error — causing Next.js dev mode to show
 // a false red "Console Error" overlay. This ref-counted helper suppresses ONLY
 // those known MediaPipe INFO/WARNING lines while letting real errors through.
+//
+// Also owns the shared @mediapipe/tasks-vision loader: ref-counting (`depth`) keeps console.error
+// wrapped across overlapping sync/async calls, runMediaPipeInit() serializes createFromOptions()
+// to avoid the v1.5.0 self.ModuleFactory race, and loadVisionTask() probes local /models/*.task
+// via HEAD before falling back across CDN URLs and GPU -> CPU delegates.
 
 const NOISE_RE = /^(?:INFO|WARNING):\s*(?:Created TensorFlow Lite|XNNPACK|GL version|All log messages|W0000|I0000)|inference_feedback_manager|feedback manager requires/i;
 
@@ -67,6 +72,7 @@ let filesetPromise = null;
  */
 export function runMediaPipeInit(fn) {
   const next = initChain.then(fn, fn);
+  // Keep initChain fulfilled even if `fn` rejects so one failed model never stalls later trackers.
   initChain = next.then(
     () => undefined,
     () => undefined
@@ -108,6 +114,7 @@ export async function loadVisionTask({ modelUrls, create, wasmUrl = MEDIAPIPE_WA
   for (const modelAssetPath of modelUrls) {
     if (modelAssetPath.startsWith("/") && typeof fetch === "function") {
       try {
+        // Probe local /models/*.task first so missing local assets fall back to CDN without booting WASM.
         const probe = await fetch(modelAssetPath, { method: "HEAD" });
         if (probe.status === 404) continue;
       } catch {
@@ -122,6 +129,7 @@ export async function loadVisionTask({ modelUrls, create, wasmUrl = MEDIAPIPE_WA
       } catch (err) {
         lastError = err;
         const msg = String(err?.message || "");
+        // Missing asset (404) won't succeed on CPU either — jump straight to the next URL.
         if (/Failed to fetch model|\(404\)|404/i.test(msg)) break;
       }
     }

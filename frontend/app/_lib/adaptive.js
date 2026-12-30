@@ -12,6 +12,11 @@ import { useSyncExternalStore } from "react";
 //   "Repeat" pressed soon after a result (x2)           speak 10% slower
 //   "Read text" pressed after a result with text (x2)   read all text lines automatically
 //   Voice stopped within 4 s of a result (x3)           shorter summaries
+//
+// Storage & sync: persisted under localStorage["scenevoice.profile"] and exposed via
+// useSyncExternalStore so Settings and narration stay reactive across components with SSR safety.
+// Repeat/readText count only within 15 s of a result; readText requires >2 OCR lines (above the
+// default short-mode limit of 2); rateAdjust steps by -0.1 only when rate > 0.75, clamped [0.6, 1.8].
 
 const KEY = "scenevoice.profile";
 const THRESHOLDS = { repeat: 2, readText: 2, earlyStop: 3 };

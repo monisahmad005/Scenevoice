@@ -5,6 +5,12 @@ import { useSyncExternalStore } from "react";
 // Wrapper around the Web Speech API (speechSynthesis).
 // Fixes Chrome's stuck-speaking bug (where utterance.onend can be dropped after cancel),
 // supports volume control, and exposes accurate echo metadata for the wake word engine.
+//
+// Key safeguards:
+//   - `generation` counter invalidates stale onstart/onend/onerror callbacks after cancel().
+//   - 250 ms watchdog resets state if synth goes idle (>300 ms grace) or stalls past 25 s;
+//     getSpeechEchoInfo() also self-heals after 350 ms if snapshot drifted.
+//   - splitSentences() packs sentences under 140 chars to prevent Chrome dropping long utterances.
 
 let snapshot = { speaking: false, paused: false };
 let lastText = "";
@@ -94,10 +100,12 @@ export const speech = {
     const synth = window.speechSynthesis;
     if (!queue && !interrupt && (synth.speaking || synth.pending)) return;
     if (!queue) {
+      // Incrementing `generation` invalidates onstart/onend/onerror callbacks from the cancelled speech.
       generation += 1;
       synth.cancel();
       lastText = text;
     } else {
+      // Keep only the trailing 400 chars for echo comparison so unbounded queues don't dilute overlap checks.
       lastText = `${lastText} ${text}`.slice(-400);
     }
     const id = generation;

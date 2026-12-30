@@ -1,3 +1,6 @@
+// Unit tests for quietMediaPipe.js (runMediaPipeInit): verifies strict serialization of
+// concurrent MediaPipe initializations (maxActive === 1) and recovery after a rejected task.
+// Run from frontend/: node --test app/_lib/quietMediaPipe.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runMediaPipeInit } from "./quietMediaPipe.js";

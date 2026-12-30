@@ -34,6 +34,7 @@
   --font-mono: var(--font-atkinson-mono), ui-monospace, monospace;
 }
 
+/* Default dark theme tuned for low glare and strong mint/iris accent separation. */
 :root,
 [data-theme="midnight"] {
   color-scheme: dark;
@@ -65,6 +66,7 @@
   --shadow: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 20px 40px -24px rgb(0 0 0 / 0.8);
 }
 
+/* Light theme for bright environments while preserving AA+ contrast ratios. */
 [data-theme="daylight"] {
   color-scheme: light;
   --bg: #f3f5f9;
@@ -95,6 +97,7 @@
   --shadow: 0 1px 2px rgb(11 19 36 / 0.06), 0 12px 32px -18px rgb(11 19 36 / 0.25);
 }
 
+/* Pure-black AAA high-contrast theme: stark borders, yellow accent, no glow or drop shadow. */
 [data-theme="contrast"] {
   color-scheme: dark;
   --bg: #000000;
@@ -162,6 +165,7 @@ body {
   border-radius: 12px;
 }
 
+/* Shared surface and keycap primitives; high-contrast mode thickens card borders for clear separation. */
 @layer components {
 .card {
   background: var(--surface);
@@ -221,6 +225,7 @@ input[type="range"] {
   opacity: 0.55;
 }
 
+/* Equalizer bar animation used by NarrationCard while speech synthesis is active. */
 @keyframes bar {
   0%,
   100% {
@@ -235,6 +240,7 @@ input[type="range"] {
   animation: bar 0.9s ease-in-out infinite;
 }
 
+/* Expanding halo behind the primary Describe button icon when idle. */
 @keyframes pulse-ring {
   0% {
     box-shadow: 0 0 0 0 var(--accent-soft);
@@ -247,6 +253,7 @@ input[type="range"] {
   animation: pulse-ring 1.6s ease-out infinite;
 }
 
+/* Gentle entrance transition when a new narration replaces the previous text. */
 @keyframes rise {
   from {
     opacity: 0;
@@ -261,6 +268,7 @@ input[type="range"] {
   animation: rise 0.28s ease-out both;
 }
 
+/* Hides skip-to-content links visually until focused by keyboard or screen reader. */
 .sr-only-focusable:not(:focus) {
   position: absolute;
   width: 1px;
@@ -281,6 +289,7 @@ input[type="range"] {
     scroll-behavior: auto !important;
   }
 }
+/* Mirrors the OS media query for users toggling Reduce Motion inside SceneVoice Settings. */
 html[data-motion="reduce"] *,
 html[data-motion="reduce"] *::before,
 html[data-motion="reduce"] *::after {

@@ -3,6 +3,10 @@
 import { useSyncExternalStore } from "react";
 
 // User preferences persisted in localStorage.
+// Exposed via useSyncExternalStore (SSR-safe with DEFAULT_SETTINGS snapshot).
+// One-time sentinel flags (liveIntervalFastV1, gesturesDefaultOnV1) upgrade legacy saved
+// defaults without overwriting deliberate changes the user makes after migration.
+// applyToDocument() mirrors theme/textScale/reduceMotion onto <html> data-* attributes for CSS tokens.
 
 const KEY = "scenevoice.settings";
 

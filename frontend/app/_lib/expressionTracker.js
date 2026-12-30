@@ -5,6 +5,14 @@ import { classifyExpression, describeExpression, expressionShortLabel } from "./
 import { classifyHeadMovement, describeHeadMovement, headShortLabel } from "./headPoseLogic";
 import { loadVisionTask, withQuietMediaPipeSync } from "./quietMediaPipe";
 
+/*
+ * Role: Client hook running MediaPipe FaceLandmarker (face_landmarker, float16, VIDEO mode, numFaces: 2,
+ *   outputFaceBlendshapes: true) to drive both facial expression (blendshapes) and head pose/motion (478 landmarks).
+ * Cadence & gating: ~5 FPS (200 ms); 5-frame majority vote for expressions (3/5 to speak, 3.8 s cooldown,
+ *   7 s same-expression repeat); 4-frame vote for static head poses (2/4 to speak, 4.2 s cooldown, 8 s repeat).
+ *   Dynamic head actions (nodding/shaking) skip headVotes because headPoseLogic already verifies multi-frame
+ *   reversals, using a shorter 3.4 s cooldown.
+ */
 const MODEL_URLS = [
   "/models/face_landmarker.task",
   "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
@@ -111,6 +119,7 @@ export function useExpressionTracker({ enabled, videoRef, activeCamera, onExpres
         if (video.currentTime === lastVideoTime) return;
         lastVideoTime = video.currentTime;
 
+        // MediaPipe VIDEO mode requires strictly increasing integer timestamps; clamp prevents duplicate-frame throws.
         const ts = Math.max(lastTs + 1, Math.round(now));
         lastTs = ts;
 
@@ -180,6 +189,7 @@ export function useExpressionTracker({ enabled, videoRef, activeCamera, onExpres
         let stableHead = rawHeadAction;
         let headMaxCount = 1;
         if (primaryHead?.dynamic) {
+          // Nodding/shaking already require multi-frame oscillation in headPoseLogic, so skip static voting.
           headVotes = [];
         } else {
           headVotes.push(rawHeadAction);

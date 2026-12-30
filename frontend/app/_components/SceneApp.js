@@ -1,5 +1,16 @@
 "use client";
 
+/**
+ * Main client orchestrator for SceneVoice once awakened past `WakeScreen`:
+ * - Manages WebRTC camera lifecycle, auto-live startup, and frozen snapshot pinning.
+ * - Runs progressive NDJSON streaming `describe()` scans (with latest-frame AbortController cancel).
+ * - Coordinates real-time client trackers (MediaPipe pose, offline pixel motion, expression/head, hand gestures)
+ *   alongside the backend live `SceneTracker` polling loop.
+ * - Arbitrates ambient speech vs user voice commands (`voicePriorityRef` + `shouldSpeakAmbient`).
+ * - Wires unified NLU intents, always-on wake word, push-to-talk, touch gestures, keyboard shortcuts,
+ *   spatial audio beacons, adaptive feedback, and `sleep` vs `shutdown` transitions.
+ */
+
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { effectiveRate, getProfile, observe } from "../_lib/adaptive";
 import { useActivityTracker } from "../_lib/activityTracker";
@@ -67,6 +78,8 @@ function makeId() {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
+// Shortcut guards: prevent Space from hijacking focused interactive controls, and prevent
+// single-key shortcuts from firing while typing inside form inputs or dialogs.
 function isInteractive(element) {
   if (!element || element === document.body) return false;
   const tag = element.tagName;
@@ -81,6 +94,8 @@ function isTextEntry(element) {
   return (tag === "INPUT" && !["range", "checkbox", "radio", "button"].includes(element.type)) || tag === "TEXTAREA" || tag === "SELECT" || element.isContentEditable;
 }
 
+// Adaptive backend health poller: polls every 2.5 s while vision models warm up,
+// slows to 12 s once settled (ignoring optional `stt`), and retries every 4 s when offline.
 function useHealth() {
   const [health, setHealth] = useState(null);
   useEffect(() => {
@@ -182,6 +197,9 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     setLiveLine(entry.spoken || entry.label);
   }, []);
 
+  // Ambient voice-priority gate: suppresses background pose/motion/tracker alerts while the
+  // user is speaking a command (or within the 8 s quiet window), scanning, or TTS is busy.
+  // Critical safety alerts (e.g. falls, approaching hazards) may still bypass via `critical: true`.
   const canSpeakAmbient = useCallback(({ critical = false, allowQueue = false } = {}) => {
     const now = performance.now();
     const voicePriority = voicePriorityRef.current || now < voiceQuietUntilRef.current;
@@ -225,6 +243,8 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     setCamera({ state: "idle", error: null });
   }, []);
 
+  // Camera lifecycle: validates secure context + getUserMedia, stops any prior stream tracks
+  // before switching lenses, resets backend tracker state, and classifies permission/busy/missing errors.
   const startCamera = useCallback(async (facing = facingRef.current) => {
     if (!window.isSecureContext) {
       setCamera({ state: "error", error: "insecure" });
@@ -275,6 +295,9 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     };
   }, [startCamera]);
 
+  // One-shot auto-live startup: turns on continuous object tracking as soon as the camera
+  // finishes initialising (unless paused on a frozen frame or manual scan). Cleared via `autoLiveRef`
+  // so toggling Live off manually stays respected.
   useEffect(() => {
     if (!autoLiveRef.current) return;
     if (camera.state !== "ready" || pinned || busyRef.current) return;
@@ -300,6 +323,9 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     return captureVideo(videoRef.current) ?? captureImage(imgRef.current);
   };
 
+  // Captures a frame (preferring live video; falling back to the pinned <img> for follow-up Q&A),
+  // aborts any in-flight scan so only the latest request wins, and streams NDJSON stages
+  // (`objects` -> `text` -> `final`) when `s.streaming` is enabled so speech starts before OCR/VLM finish.
   const describe = async ({ question = null } = {}) => {
     const s = getSettings();
     const capture = grab();
@@ -396,6 +422,8 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
         learnFrom("scan");
       };
 
+      // Progressive NDJSON streaming: paint HUD + speak a short object gist as soon as stage 1 returns,
+      // then queue the full grounded summary on `final` without interrupting the gist (`queue: spokeGist`).
       if (s.streaming) {
         await analyzeStream({
           image: capture.image,
@@ -1023,6 +1051,8 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   });
 
   // ---- Live Object & Movement Tracking loop (backend SceneTracker) ---------------
+  // Self-scheduling `setTimeout` loop (rather than `setInterval`) so slow inference frames never
+  // stack overlapping requests; subtracts elapsed time to maintain the user's `liveInterval` cadence.
 
   useEffect(() => {
     if (!live) return;
@@ -1099,6 +1129,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       if (!cancelled) {
         const elapsed = performance.now() - started;
         const targetMs = Math.max(0.2, getSettings().liveInterval) * 1000;
+        // Clamp minimum gap to 80 ms to yield the main thread between rapid consecutive frames.
         timer = setTimeout(tick, Math.max(80, targetMs - elapsed));
       }
     };
@@ -1171,6 +1202,8 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
   };
 
   // ---- Keyboard ------------------------------------------------------------------
+  // Mirror latest closures into `handlersRef` every render so long-lived event listeners
+  // (keyboard, wake word, MediaPipe gestures, touch) always call fresh state without re-binding.
 
   useEffect(() => {
     handlersRef.current = {
@@ -1209,6 +1242,7 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
       voice: toggleListening,
       switchCamera,
       executeIntent,
+      // `sleep` silently stops speech, aborts scans, kills camera tracks, and returns to WakeScreen.
       sleep: () => {
         speech.stop();
         scanAbortRef.current?.abort();
@@ -1216,6 +1250,8 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
         setLive(false);
         onSleep?.();
       },
+      // `shutdown` performs the same teardown as `sleep`, plus plays a cue and speaks "Shutting down."
+      // without calling `speech.stop()` beforehand so the confirmation is heard across unmount.
       shutdown: () => {
         const s = getSettings();
         scanAbortRef.current?.abort();
@@ -1232,6 +1268,8 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
     };
   });
 
+  // Global keyboard shortcuts (suppressed when modifiers are held, a modal <dialog> is open,
+  // or focus sits in a text input / Space sits on an interactive control).
   useEffect(() => {
     const onKeyDown = (event) => {
       if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -1425,6 +1463,8 @@ export default function SceneApp({ initialCommand = null, onSleep = null }) {
         </div>
       </footer>
 
+      {/* Screen-reader live region: alternating a trailing zero-width space forces assistive tech
+          to re-announce repeated identical messages (e.g. pressing Repeat twice). */}
       <div aria-live="polite" aria-atomic="true" className="sr-only">
         {announcement.text}
         {announcement.n % 2 ? "\u200b" : ""}

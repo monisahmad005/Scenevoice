@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * Four-tab scene inspection panel (`Objects`, `Activity`, `Text`, `History`) implementing the
+ * WAI-ARIA `tablist` pattern with roving `tabIndex` and Left/Right arrow navigation.
+ * Every list entry can be activated to speak aloud; object rows also highlight their box on the HUD.
+ */
+
 import { useRef, useState } from "react";
 import { Activity, Boxes, History, ScanText, Volume2 } from "lucide-react";
 import { BOX_COLORS, confidenceWord, position, withCount } from "../_lib/narration";
@@ -9,6 +15,8 @@ function Empty({ children }) {
   return <p className="rounded-2xl border border-dashed border-line px-4 py-6 text-center text-fg-3">{children}</p>;
 }
 
+// Lists detected objects with clock position, distance, activity tag, and confidence bar.
+// Hover/focus syncs `highlight` back to `CgHudCanvas`; click speaks + plays spatial ping.
 function ObjectsPanel({ result, onHighlight, onSpeak }) {
   if (!result) return <Empty>Objects the camera finds will be listed here.</Empty>;
   if (!result.objects.length) return <Empty>No objects were detected in this scene.</Empty>;
@@ -61,6 +69,7 @@ function ObjectsPanel({ result, onHighlight, onSpeak }) {
   );
 }
 
+// Chronological feed of pose, motion, expression, head-pose, and live-tracker events.
 function ActivityPanel({ activityLog = [], onSpeak }) {
   if (!activityLog.length) return <Empty>Movement and human activity events (walking, waving, sitting, bending, approaching) appear here in real time.</Empty>;
   return (
@@ -89,6 +98,7 @@ function ActivityPanel({ activityLog = [], onSpeak }) {
   );
 }
 
+// Clickable OCR text lines; each row speaks the recognized string verbatim.
 function TextPanel({ result, onSpeak }) {
   if (!result) return <Empty>Printed text found in the scene will appear here.</Empty>;
   if (!result.text.length) return <Empty>No readable text in this scene. Move closer and add light.</Empty>;
@@ -112,6 +122,7 @@ function TextPanel({ result, onSpeak }) {
   );
 }
 
+// Session-scoped scan history allowing users to restore a previous captured frame and narration.
 function HistoryPanel({ history, currentId, onRestore }) {
   if (!history.length) return <Empty>Your recent scans will be kept here for this session.</Empty>;
   return (
@@ -156,6 +167,8 @@ export default function InsightTabs({ result, history, activityLog, onHighlight,
     { id: "history", label: "History", icon: History, count: history.length || undefined },
   ];
 
+  // Roving tabIndex navigation across tabs with wrap-around; stops propagation so arrow keys
+  // inside the tablist never trigger global shortcuts in SceneApp.
   const onKeyDown = (event, index) => {
     const delta = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
     if (!delta) return;

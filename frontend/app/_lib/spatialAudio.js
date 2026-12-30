@@ -3,6 +3,12 @@
 // 3D Binaural HRTF Spatial Audio engine (Web Audio API).
 // Places detected objects at their true left/center/right azimuth and maps proximity
 // to pitch & pulse loudness so blind users can hear scene layout directly in headphones.
+//
+// Geometry: normalized cx in [0, 1] -> pan in [-1, 1] -> azimuth [-64.8 deg, +64.8 deg] (+/-0.36*pi)
+// on a forward horizontal semicircle: x = r*sin(a), z = -r*cos(a) (Web Audio -Z faces forward, r <= 6 m).
+// Distance attenuation uses inverse model (ref 1 m, max 15 m, rolloff 0.8), falling back to
+// StereoPannerNode or mono destination when HRTF PannerNode is unavailable.
+// Timbre encodes class: sine + 15% upward chirp (Find target), sawtooth (vehicle hazard), triangle (other).
 
 import { getAudioContext } from "./feedback";
 
@@ -20,6 +26,7 @@ function connectSpatial(ctx, source, panNorm, distM) {
     panner.maxDistance = 15;
     panner.rolloffFactor = 0.8;
     // Place on a horizontal semicircle in front of the listener (angle -65 deg to +65 deg)
+    // In Web Audio right-handed coords -Z is straight ahead; capping radius at 6 m keeps distant pings audible.
     const angle = clampedPan * (Math.PI * 0.36);
     const x = Math.sin(angle) * Math.min(dist, 6);
     const z = -Math.cos(angle) * Math.min(dist, 6);

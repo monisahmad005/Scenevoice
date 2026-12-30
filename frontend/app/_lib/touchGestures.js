@@ -11,6 +11,9 @@ import { useRef } from "react";
  *   - Swipe up         -> toggle live mode
  *   - Swipe down       -> stop voice immediately
  */
+// Uses Pointer Events for unified touch/mouse/trackpad handling, ignoring secondary clicks and
+// interactive descendants (button/a/input/select). Thresholds: long press 650 ms (canceled if moved
+// > 16 px), swipe >= 65 px along dominant axis within 600 ms (clears lastTap), double tap within 360 ms.
 export function useTouchGestures({ enabled, onDescribe, onReadText, onRepeat, onStop, onToggleLive, onVoice }) {
   const stateRef = useRef({ x: 0, y: 0, t: 0, lastTap: 0, timer: null, moved: false });
 

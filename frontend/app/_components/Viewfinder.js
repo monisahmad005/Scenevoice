@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * Live camera viewfinder and HUD container:
+ * Stacks live `<video>`, optional frozen captured `<img>`, `CgHudCanvas`, scan-sweep indicator,
+ * status/activity/expression/gesture chips, camera permission/error overlays, and HUD mode switch.
+ */
+
 import { Activity, Camera, CameraOff, Hand, Layers, Loader2, RefreshCw, SwitchCamera, Video } from "lucide-react";
 import CgHudCanvas from "./CgHudCanvas";
 import { GhostButton, IconButton, PrimaryButton, Segmented, cx } from "./ui";
@@ -50,6 +56,7 @@ export default function Viewfinder({
   const displayUrl = frozen?.url ?? null;
   const cameraProblem = camera.state === "error" && !frozen;
 
+  // Priority order for the top-left badge: captured frame > find target > live tracking > camera ready.
   const chip = (() => {
     if (frozen) return { text: "Captured frame", tone: "bg-iris text-[#0b1324]" };
     if (findTarget) return { text: `Finding: ${findTarget}`, tone: "bg-amber text-[#1f1300]", dot: true };
@@ -93,6 +100,8 @@ export default function Viewfinder({
         className="relative aspect-[4/3] w-full touch-pan-y select-none overflow-hidden rounded-2xl bg-black sm:aspect-video"
         {...(touchHandlers || {})}
       >
+        {/* Keep <video> mounted (`invisible`) under a captured <img> so MediaPipe hand gestures
+            (e.g. open palm to resume live) and camera feeds keep running without restart latency. */}
         <video
           ref={videoRef}
           autoPlay

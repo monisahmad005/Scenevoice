@@ -1,5 +1,10 @@
 // Turns structured analysis & tracking results into concise, spatially grounded English.
 // Prefers backend pinhole distance_m & clock-face direction when present, with safe fallback.
+//
+// Fallback distance blends inverse-sqrt box area (0.55) with ground-plane bottom edge y2 (0.45),
+// clamped to [0.4, 18] m; horizontal thirds use 0.36/0.64 and clock sectors span 10..2 o'clock.
+// Ranking score = PRIORITY[label] + (8 - min(dist, 8)) + (approaching ? 4 : 0) + confidence.
+// Live narration priority: approaching (merged with non-duplicate new) > new > activity > zone_change > departed.
 
 const IRREGULAR = {
   person: "people",

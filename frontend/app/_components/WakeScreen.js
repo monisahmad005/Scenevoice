@@ -35,6 +35,7 @@ export default function WakeScreen({ onActivate }) {
     retryKey,
     onWake: () => activate(null),
     onCommand: (alternatives) => {
+      // Ignore sleep/shutdown while already asleep on the wake gate; forward all other commands.
       const action = pickBestIntent(alternatives).action;
       if (action === "shutdown" || action === "sleep") return;
       activate(alternatives);
@@ -51,6 +52,8 @@ export default function WakeScreen({ onActivate }) {
     activate(null);
   };
 
+  // Accessible Space/Enter fallback to start or retry mic listening; skips focused buttons
+  // so native button activation doesn't fire twice.
   useEffect(() => {
     const onKeyDown = (event) => {
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -72,6 +75,7 @@ export default function WakeScreen({ onActivate }) {
   const isListening = wake.state === "listening" || wake.state === "awake";
   const isError = wake.state === "error";
   const isUnsupported = wake.state === "unsupported";
+  // Concentric rings breathe with live `micLevel` to confirm the microphone is actively receiving audio.
   const ringScale = isListening ? 1 + Math.min(0.45, wake.micLevel * 0.55) : 1;
   const outerRingScale = isListening ? 1.12 + Math.min(0.65, wake.micLevel * 0.85) : 1;
 

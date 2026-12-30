@@ -4,6 +4,9 @@
 // - Full scans capture up to 1024 px for accurate OCR and VLM detail.
 // - Live mode captures a compact 512 px frame at 0.72 JPEG quality, cutting encode + transfer
 //   + OpenCV decode latency drastically for smooth real-time hazard tracking.
+// Note: active live capture constants below are tuned even tighter (416 px, JPEG 0.65).
+// drawScaled() never upscales small sources (scale <= 1), fills #000 so transparent PNG/WebP alpha
+// encodes cleanly to JPEG, and captureVideoFast() reuses a singleton liveCanvas to curb GC churn.
 
 const MAX_SIDE = 1024;
 const LIVE_SIDE = 416;

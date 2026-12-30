@@ -5,6 +5,10 @@ Designed so pure-logic functions work with stdlib alone (easy to unit test) whil
 OpenCV/NumPy acceleration kicks in automatically for image operations.
 """
 
+# Overview: Core geometry, heuristic, tracking, caching, and text-grounding library.
+# Role: Supplies pure math/logic (stdlib-only for unit tests) plus optional OpenCV/NumPy
+# image processing (dHash, LAB CLAHE, Sobel-X OCR gate, Laplacian/box proximity heatmap).
+
 from __future__ import annotations
 
 import copy
@@ -15,6 +19,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+# Optional image libraries degrade gracefully to None so pure-logic tests run without cv2/numpy.
 try:
     import cv2
 except ImportError:  # pragma: no cover - optional during pure-logic tests
@@ -28,8 +33,12 @@ except ImportError:  # pragma: no cover - optional during pure-logic tests
 
 # ---- Class priorities, hazards, and real-world height priors (meters) ---------------------
 
+# Safety-critical classes: bypass multi-frame wait when close & confident, trigger approaching
+# and departure alerts, and receive a ranking boost over benign clutter.
 HAZARDS = frozenset({"car", "bus", "truck", "motorcycle", "bicycle", "train", "fire hydrant"})
 
+# Base semantic urgency weights (10 = heavy vehicles, 8 = person, 3 = small tabletop items).
+# Combined with metric proximity and confidence in relevance_score().
 PRIORITY: dict[str, int] = {
     "car": 10,
     "bus": 10,
@@ -60,6 +69,7 @@ PRIORITY: dict[str, int] = {
 
 # Approximate vertical heights (meters) for common COCO classes, used with a ~60 deg
 # vertical FOV pinhole assumption to estimate distance much more accurately than box area.
+# (estimate_position() specifically uses focal_frac=0.90, corresponding to ~58 deg vertical FOV.)
 REAL_HEIGHT_M: dict[str, float] = {
     "person": 1.68,
     "car": 1.50,
@@ -98,6 +108,8 @@ REAL_HEIGHT_M: dict[str, float] = {
 # Per-class confidence delta relative to YOLO_CONF.
 # Lower threshold for critical hazards so low-light vehicles/people aren't missed;
 # higher threshold for common noisy indoor false positives.
+# Negative values (-0.04..-0.07) trade slight precision for safety recall; positive values
+# (+0.08..+0.12) suppress frequent COCO clutter/misclassifications in indoor scenes.
 CONF_DELTA: dict[str, float] = {
     "car": -0.07,
     "bus": -0.07,
@@ -135,16 +147,19 @@ IRREGULAR_PLURALS = {
 
 
 def class_threshold(label: str, base_conf: float = 0.35) -> float:
+    """Return effective confidence cutoff for a class, clamped to [0.20, 0.75]."""
     return max(0.20, min(0.75, round(base_conf + CONF_DELTA.get(label, 0.0), 3)))
 
 
 def with_article(label: str) -> str:
+    """Prefix a singular noun with 'a' or 'an' using a lightweight initial-vowel check."""
     if not label:
         return "an object"
     return ("an " if label[0].lower() in "aeiou" else "a ") + label
 
 
 def pluralize(label: str, count: int) -> str:
+    """Format spoken count + noun using irregular overrides and basic English plural rules."""
     if count == 1:
         return with_article(label)
     if label in IRREGULAR_PLURALS:
@@ -161,6 +176,7 @@ def pluralize(label: str, count: int) -> str:
 
 def clock_direction(cx_norm: float) -> str:
     """Map normalized horizontal center [0..1] onto a natural clock-face direction."""
+    # Wider central cone [0.38..0.62] prevents minor jitter around dead-center from toggling directions.
     if cx_norm < 0.20:
         return "10 o'clock"
     if cx_norm < 0.38:
@@ -178,6 +194,7 @@ def estimate_position(label: str, box: list[float] | tuple[float, ...], width: i
     safe_w = max(1.0, float(width))
     safe_h = max(1.0, float(height))
     cx = (x + w / 2.0) / safe_w
+    # Normalized bottom edge y2 in [0..1]; higher y2 sits lower in the image (closer on ground plane).
     y2 = min(1.0, max(0.0, (y + h) / safe_h))
     h_frac = max(0.02, min(1.0, h / safe_h))
     area = max(0.0, (w * h) / (safe_w * safe_h))
@@ -186,6 +203,8 @@ def estimate_position(label: str, box: list[float] | tuple[float, ...], width: i
     clock = clock_direction(cx)
 
     # Pinhole camera estimate assuming ~58 deg vertical FOV (focal_px ~= 0.90 * height)
+    # Derivation: Z = (H_real * f_px) / h_px = (H_real * f_frac) / h_frac,
+    # where f_frac = 0.5 / tan(58 deg / 2) ~= 0.902.
     focal_frac = 0.90
     real_h = REAL_HEIGHT_M.get(label)
     if real_h is not None:
@@ -195,13 +214,17 @@ def estimate_position(label: str, box: list[float] | tuple[float, ...], width: i
             pinhole_m *= 0.82
         # Ground-plane cue gently pulls very low boxes closer and high boxes slightly back
         ground_m = 0.85 + (1.0 - y2) * 7.5
+        # Blend ground-plane only for floor-standing/tall classes (>=0.45 m); tabletop items like
+        # cups/phones use pure pinhole because vertical image position reflects table height, not floor depth.
         distance_m = 0.72 * pinhole_m + 0.28 * ground_m if real_h >= 0.45 else pinhole_m
     else:
         # Fallback for unknown classes combines area and vertical base position
+        # Apparent area shrinks with Z^2, so distance scales inversely with sqrt(area).
         area_m = 1.15 / math.sqrt(max(area, 0.004))
         ground_m = 0.9 + (1.0 - y2) * 7.0
         distance_m = 0.55 * area_m + 0.45 * ground_m
 
+    # Clamp to [0.4, 18.0] m and quantize into speech-friendly proximity bands.
     distance_m = round(max(0.4, min(18.0, distance_m)), 1)
     if distance_m < 2.0:
         distance = "close"
@@ -221,6 +244,7 @@ def estimate_position(label: str, box: list[float] | tuple[float, ...], width: i
 
 
 def position_phrase(pos: dict[str, Any], include_meters: bool = True) -> str:
+    """Convert structured position fields into concise, natural spoken English."""
     side = "straight ahead" if pos.get("horizontal") == "center" else f"on your {pos.get('horizontal', 'center')}"
     dist_m = pos.get("distance_m")
     dist_label = pos.get("distance")
@@ -238,6 +262,7 @@ def position_phrase(pos: dict[str, Any], include_meters: bool = True) -> str:
 
 
 def relevance_score(obj: dict[str, Any]) -> float:
+    """Composite urgency score = semantic PRIORITY + proximity [0..8] + approach boost + confidence."""
     pos = obj.get("position") or {}
     dist_m = pos.get("distance_m")
     if isinstance(dist_m, (int, float)):
@@ -249,6 +274,7 @@ def relevance_score(obj: dict[str, Any]) -> float:
 
 
 def rank_objects(objects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sort detections from highest safety/proximity urgency to lowest."""
     return sorted(objects, key=relevance_score, reverse=True)
 
 
@@ -256,6 +282,7 @@ def rank_objects(objects: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def box_iou(a: list[float] | tuple[float, ...], b: list[float] | tuple[float, ...]) -> float:
+    """Compute Intersection-over-Union for [x, y, w, h] boxes (1e-6 prevents /0)."""
     ax1, ay1, aw, ah = a
     bx1, by1, bw, bh = b
     ax2, ay2 = ax1 + aw, ay1 + ah
@@ -271,6 +298,8 @@ def box_iou(a: list[float] | tuple[float, ...], b: list[float] | tuple[float, ..
 
 @dataclass
 class _Track:
+    """Internal per-object state holding EMA-smoothed metrics, posture baseline, and alert cooldowns."""
+
     track_id: int
     label: str
     box: list[float]
@@ -286,6 +315,7 @@ class _Track:
     vx: float = 0.0
     vy: float = 0.0
     announced: bool = False
+    # Initialized far in the past so the first eligible movement/zone event never hits cooldown.
     last_move_event_ts: float = -999.0
     missed: int = 0
 
@@ -298,11 +328,13 @@ def _infer_box_activity(label: str, box: list[float], baseline_h: float, vx: flo
         return "approaching"
     if moving_away:
         return "moving_away"
+    # Posture heuristics for people: wide box (w/h >= 1.35) suggests fallen/lying; >=28% height drop suggests crouch/sit.
     if label == "person":
         if aspect >= 1.35:
             return "lying_down"
         if baseline_h > 0 and bh < baseline_h * 0.72 and aspect >= 0.65:
             return "bending_or_sitting"
+    # Lateral/vertical motion thresholds (px/s) suppress jitter from minor bounding-box wobble.
     if abs(vx) >= 38.0:
         return "moving_right" if vx > 0 else "moving_left"
     if abs(vy) >= 34.0:
@@ -311,6 +343,7 @@ def _infer_box_activity(label: str, box: list[float], baseline_h: float, vx: flo
 
 
 def _center_dist(a: list[float], b: list[float]) -> float:
+    """Euclidean distance (px) between the centroids of two [x, y, w, h] boxes."""
     acx, acy = a[0] + a[2] / 2.0, a[1] + a[3] / 2.0
     bcx, bcy = b[0] + b[2] / 2.0, b[1] + b[3] / 2.0
     return math.hypot(acx - bcx, acy - bcy)
@@ -326,9 +359,11 @@ class SceneTracker:
         self.max_age_s = max_age_s
         self._next_id = 1
         self._tracks: dict[int, _Track] = {}
+        # Protects track dictionary during concurrent HTTP /analyze and /tracker/reset calls.
         self._lock = threading.Lock()
 
     def reset(self) -> None:
+        """Drop all active tracks and restart track ID numbering under _lock."""
         with self._lock:
             self._tracks.clear()
             self._next_id = 1
@@ -380,6 +415,8 @@ class SceneTracker:
                     if t.label != label:
                         continue
                     iou = box_iou(t.box, box)
+                    # IoU scores live in [1.0+thresh, 2.0], so any valid IoU match always beats
+                    # centroid-distance fallback scores (which live in (0.08, 1.0]).
                     if iou >= self.iou_threshold:
                         score = 1.0 + iou
                     else:
@@ -401,6 +438,7 @@ class SceneTracker:
                     old_cy = t.box[1] + t.box[3] / 2.0
                     new_cx = box[0] + box[2] / 2.0
                     new_cy = box[1] + box[3] / 2.0
+                    # Exponential moving average (60% new, 40% prior) smooths distance/confidence jitter.
                     alpha = 0.60
                     t.vx = round((new_cx - old_cx) / dt, 1)
                     t.vy = round((new_cy - old_cy) / dt, 1)
@@ -413,6 +451,8 @@ class SceneTracker:
                     t.hits += 1
                     t.missed = 0
                     t.last_ts = ts
+                    # Track standing height asymmetrically: rise immediately, decay slowly (4%/frame)
+                    # so crouching or sitting does not quickly overwrite the upright baseline.
                     if box[3] > t.baseline_h:
                         t.baseline_h = box[3]
                     else:
@@ -421,12 +461,15 @@ class SceneTracker:
                     delta_d = t.distance_m - t.prev_distance_m
                     speed_approach = -delta_d / dt
                     was_approaching = t.approaching
+                    # Flag approaching on fast closure (>=0.40 m/s) or a sharp >=0.50 m step inside 4.8 m.
                     t.approaching = speed_approach >= 0.40 or (delta_d <= -0.50 and t.distance_m < 4.8)
                     moving_away = (-speed_approach) >= 0.45 or delta_d >= 0.65
 
                     old_activity = t.activity
                     t.activity = _infer_box_activity(label, t.box, t.baseline_h, t.vx, t.vy, t.approaching, moving_away)
 
+                    # Priority alert ordering: approaching (no cooldown), zone_change (1.8 s cooldown),
+                    # activity change (2.0 s cooldown, bypassed immediately for lying_down).
                     if t.approaching and not was_approaching and (label in HAZARDS or label == "person"):
                         t.last_move_event_ts = ts
                         events.append(
@@ -488,6 +531,7 @@ class SceneTracker:
                     )
                     self._tracks[tid] = t
 
+                # Safety bypass: close (<3.5 m), confident (>=0.50) hazards confirm on frame 1 even if confirm_frames > 1.
                 immediate_hazard = label in HAZARDS and conf >= 0.50 and t.distance_m < 3.5
                 confirmed = t.hits >= self.confirm_frames or immediate_hazard
                 if confirmed and not t.announced:
@@ -533,6 +577,8 @@ def compute_dhash(image: Any) -> Optional[int]:
     """Compute a 64-bit difference hash for near-duplicate frame detection."""
     if cv2 is None or np is None or image is None:
         return None
+    # Downsample to 9x8 grayscale so adjacent horizontal comparisons (8x8 = 64 bits) capture
+    # coarse luminance gradients while staying robust to slight noise or exposure drift.
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
     resized = cv2.resize(gray, (9, 8), interpolation=cv2.INTER_AREA)
     diff = resized[:, 1:] > resized[:, :-1]
@@ -543,6 +589,7 @@ def compute_dhash(image: Any) -> Optional[int]:
 
 
 def hamming_distance(a: int, b: int) -> int:
+    """Count differing bit positions between two perceptual hashes via XOR + popcount."""
     return (a ^ b).bit_count()
 
 
@@ -554,16 +601,19 @@ class FrameCache:
         self.max_hamming = max_hamming
         self.max_entries = max_entries
         self._entries: list[tuple[float, int, str, dict[str, Any]]] = []
+        # Guards entry eviction, lookup, and hit/miss counters across concurrent requests.
         self._lock = threading.Lock()
         self.hits = 0
         self.misses = 0
 
     def get(self, dhash: Optional[int], key: str, now: Optional[float] = None) -> Optional[dict[str, Any]]:
+        """Return a deep copy of the newest non-expired match within max_hamming bits, else None."""
         if dhash is None:
             return None
         ts = time.monotonic() if now is None else now
         with self._lock:
             self._entries = [e for e in self._entries if ts - e[0] <= self.ttl_s]
+            # Search newest-first; deepcopy prevents downstream mutations from corrupting cached data.
             for entry_ts, entry_hash, entry_key, payload in reversed(self._entries):
                 if entry_key == key and hamming_distance(entry_hash, dhash) <= self.max_hamming:
                     self.hits += 1
@@ -572,6 +622,7 @@ class FrameCache:
             return None
 
     def put(self, dhash: Optional[int], key: str, payload: dict[str, Any], now: Optional[float] = None) -> None:
+        """Store a deep copy of payload, evicting the oldest entries past max_entries."""
         if dhash is None:
             return
         ts = time.monotonic() if now is None else now
@@ -581,6 +632,7 @@ class FrameCache:
                 self._entries = self._entries[-self.max_entries :]
 
     def stats(self) -> dict[str, int]:
+        """Return cache hit/miss counts and integer hit-rate percentage for /health."""
         with self._lock:
             total = self.hits + self.misses
             return {
@@ -597,15 +649,18 @@ def enhance_for_vision(image: Any, dark_threshold: float = 65.0) -> tuple[Any, b
     """Apply lightweight LAB-space CLAHE contrast boost only on dark/low-contrast frames."""
     if cv2 is None or np is None or image is None:
         return image, False
+    # Operate only on luminance (L) in LAB space so color channels (a, b) stay natural without tint shift.
     lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
     l_channel, a_channel, b_channel = cv2.split(lab)
     mean_l = float(l_channel.mean())
     if mean_l >= dark_threshold:
         return image, False
+    # clipLimit=2.2 caps noise amplification while 8x8 tiles boost local shadows without washout.
     clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
     boosted_l = clahe.apply(l_channel)
     # Gentle gamma lift for very dark indoor frames
     if mean_l < 42.0:
+        # Precomputed 256-entry LUT applies gamma=0.72 (<1 brightens dark tones) in constant time.
         lut = np.array([min(255, int(((i / 255.0) ** 0.72) * 255.0)) for i in range(256)], dtype=np.uint8)
         boosted_l = cv2.LUT(boosted_l, lut)
     merged = cv2.merge((boosted_l, a_channel, b_channel))
@@ -621,12 +676,14 @@ def has_text_candidates(image: Any) -> bool:
     small = cv2.resize(image, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     # Horizontal text creates strong vertical stroke gradients (Sobel X)
+    # Otsu binarizes adaptively; (11, 3) closing fuses adjacent vertical strokes into word blobs.
     grad_x = cv2.Sobel(gray, cv2.CV_16S, 1, 0, ksize=3)
     abs_grad = cv2.convertScaleAbs(grad_x)
     _, thresh = cv2.threshold(abs_grad, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (11, 3))
     closed = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel)
     contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    # Require >=2 plausible text-like blobs (size, aspect 1.1..18, area 0.1%..35%) to open OCR gate.
     hits = 0
     for c in contours:
         x, y, cw, ch = cv2.boundingRect(c)
@@ -678,6 +735,7 @@ def estimate_depth_grid(
         return grid
 
     # Ground-plane vertical prior
+    # Power curve (y**1.65) concentrates near-field warmth along the lower rows of the frame.
     ys = np.linspace(0.0, 1.0, grid_h, dtype=np.float32).reshape(grid_h, 1)
     field = np.broadcast_to((ys ** 1.65) * 0.36, (grid_h, grid_w)).copy()
 
@@ -687,6 +745,7 @@ def estimate_depth_grid(
         small = cv2.resize(gray, (grid_w * 4, grid_h * 4), interpolation=cv2.INTER_AREA)
         lap = np.abs(cv2.Laplacian(small, cv2.CV_32F, ksize=3))
         energy = cv2.resize(lap, (grid_w, grid_h), interpolation=cv2.INTER_AREA)
+        # Normalize by 95th percentile so a single high-contrast corner cannot flatten the map.
         p95 = float(np.percentile(energy, 95)) or 1.0
         norm_energy = np.clip(energy / p95, 0.0, 1.0)
         field = np.clip(field + norm_energy * 0.24, 0.0, 1.0)
@@ -700,6 +759,7 @@ def estimate_depth_grid(
         c1 = min(grid_w, max(c0 + 1, math.ceil(((x + bw) / max(1, frame_w)) * grid_w)))
         r0 = max(0, int((y / max(1, frame_h)) * grid_h))
         r1 = min(grid_h, max(r0 + 1, math.ceil(((y + bh) / max(1, frame_h)) * grid_h)))
+        # Elementwise max ensures closer foreground boxes override background cells cleanly.
         field[r0:r1, c0:c1] = np.maximum(field[r0:r1, c0:c1], strength)
 
     if cv2 is not None:
@@ -723,6 +783,7 @@ def clean_ocr_lines(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
         norm = re.sub(r"[^a-z0-9]+", " ", raw.lower()).strip()
         if not norm:
             continue
+        # Suppress exact repeats and partial box fragments (>=4 chars) already inside an earlier line.
         if any(norm == prev or (len(norm) >= 4 and norm in prev) for prev in seen_norm):
             continue
         seen_norm.append(norm)
@@ -739,6 +800,7 @@ def template_description(objects: list[dict[str, Any]]) -> str:
     groups: dict[str, list[dict[str, Any]]] = {}
     for obj in ranked:
         groups.setdefault(obj["label"], []).append(obj)
+    # Speak at most top 3 class groups, reporting distance to the closest instance of each.
     parts = []
     for label, items in list(groups.items())[:3]:
         closest = min(items, key=lambda o: float((o.get("position") or {}).get("distance_m", 99.0)))
@@ -757,6 +819,7 @@ def build_vlm_prompt(
     question: Optional[str] = None,
 ) -> str:
     """Build a short, grounded prompt using verified YOLO detections and OCR text."""
+    # Grounding small 256M VLMs with detector/OCR facts curbs hallucinated objects, sides, and labels.
     hints: list[str] = []
     if objects:
         top = rank_objects(objects)[:5]
@@ -773,6 +836,7 @@ def build_vlm_prompt(
 
     context = " ".join(hints)
     if question and question.strip():
+        # Cap question length to 180 chars so prompt tokens stay compact on CPU.
         q = question.strip()[:180]
         if context:
             return f"{context} Answer clearly in one short sentence for a blind user: {q}"

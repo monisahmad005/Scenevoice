@@ -1,3 +1,6 @@
+// Unit tests for intents.js (matchWakeWord, isEchoOfSpeech, parseIntent, pickBestIntent):
+// verifies accent/fuzzy wake matching, TTS echo suppression, STT typo repairs, NLU precedence, and n-best selection.
+// Run from frontend/: node --test app/_lib/intents.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
 import { isEchoOfSpeech, matchWakeWord, parseIntent, pickBestIntent } from "./intents.js";

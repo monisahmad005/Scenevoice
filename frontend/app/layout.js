@@ -17,6 +17,8 @@ const atkinsonMono = Atkinson_Hyperlegible_Mono({
   adjustFontFallback: false,
 });
 
+// App metadata and responsive viewport config (`viewportFit: "cover"` lets the fixed
+// mobile quick-action dock respect notched screen safe-area insets).
 export const metadata = {
   title: "SceneVoice: hear what your camera sees",
   description:
@@ -47,6 +49,8 @@ try {
 } catch (e) {}
 `;
 
+// `suppressHydrationWarning` silences React's mismatch warning on <html> because
+// PREFERENCES_SCRIPT updates `data-theme`, `data-scale`, and `data-motion` before hydration.
 export default function RootLayout({ children }) {
   return (
     <html

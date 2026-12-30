@@ -1,3 +1,6 @@
+// Unit tests for expressionLogic.js (classifyExpression): verifies neutral baseline, smiling with
+// cheek squint and zone routing, angry brow/frown grimace suppression, wide-eye anger, and wide-eyed smile.
+// Run from frontend/: node --test app/_lib/expressionLogic.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyExpression } from "./expressionLogic.js";

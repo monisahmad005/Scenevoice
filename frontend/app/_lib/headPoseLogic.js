@@ -1,6 +1,15 @@
 // Pure JS head pose & head movement tracking from MediaPipe FaceLandmarker 478-point landmarks.
 // Zero browser globals so it can be unit-tested with `node --test`.
 
+/*
+ * Geometry: 3D-free pose ratios using canonical FaceMesh indices 1 (nose tip), 10 (forehead),
+ *   152 (chin), 234/454 (cheeks), and 33/263 (outer eye corners).
+ * Unmirrored camera convention: facing the lens, the subject's right maps to image-left (negative
+ *   yaw/roll) and their left maps to image-right (positive yaw/roll), so semantic labels flip the sign
+ *   relative to raw coordinates (e.g., yaw <= -0.26 -> turned_right, rollDeg <= -18 -> tilted_right).
+ * Oscillation (shaking/nodding): requires >= 4 samples spanning >= 360 ms inside a 1.6 s window,
+ *   >= 2 hysteresis-gated direction reversals, minimum range (0.28 yaw / 0.22 pitch), and axis dominance.
+ */
 const HISTORY_WINDOW_MS = 1600;
 const MAX_HISTORY = 12;
 
@@ -86,6 +95,8 @@ export function estimateHeadPose(landmarks) {
   };
 }
 
+// Anchor-based hysteresis: only advances `anchor` once displacement crosses `minStep`
+// (0.09 yaw, 0.075 pitch), filtering frame-to-frame landmark jitter from counting as nod/shake reversals.
 function countReversals(values, minStep) {
   let lastDir = 0;
   let anchor = values[0];
@@ -137,6 +148,7 @@ export function classifyHeadMovement(landmarks, history = [], now = 0, zone = "c
     const yawRev = countReversals(yaws, 0.09);
     const pitchRev = countReversals(pitches, 0.075);
 
+    // Axis-dominance ratio (1.2x yaw / 1.15x pitch) prevents diagonal drift from misclassifying nod vs shake.
     if (yawRev >= 2 && yawRange >= 0.28 && yawRange >= pitchRange * 1.2) {
       action = "shaking";
       dynamic = true;

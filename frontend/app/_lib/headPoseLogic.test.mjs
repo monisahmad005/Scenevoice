@@ -1,3 +1,6 @@
+// Unit tests for headPoseLogic.js (estimateHeadPose, classifyHeadMovement): verifies centered
+// baseline, unmirrored static yaw/pitch/roll mapping, and dynamic nodding/shaking sequences.
+// Run from frontend/: node --test app/_lib/headPoseLogic.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyHeadMovement, estimateHeadPose } from "./headPoseLogic.js";

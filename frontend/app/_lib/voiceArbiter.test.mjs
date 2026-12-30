@@ -1,3 +1,6 @@
+// Unit tests for voiceArbiter.js (shouldSpeakAmbient, isBargeInCommand): verifies voice-command
+// quiet window, critical breakthroughs, capture suppression, cooldown gap, queuing, and barge-in guards.
+// Run from frontend/: node --test app/_lib/voiceArbiter.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
 import { AMBIENT_SPEECH_GAP_MS, isBargeInCommand, shouldSpeakAmbient } from "./voiceArbiter.js";

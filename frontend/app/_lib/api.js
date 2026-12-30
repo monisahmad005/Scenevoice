@@ -1,5 +1,10 @@
 // Thin client for the FastAPI backend v3.
 // Supports both one-shot JSON (/analyze) and progressive NDJSON streaming (/analyze/stream).
+//
+// Both request() and analyzeStream() merge timeout and caller AbortSignal into one AbortController
+// and tag signal.reason ("timeout" vs "cancelled") so UI distinguishes slow backend vs user cancel.
+// NDJSON streams decode UTF-8 incrementally ({ stream: true }) with newline buffering across chunks,
+// and gracefully fall back to POST /analyze when an older v2 backend returns HTTP 404.
 
 export const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "/backend").replace(/\/$/, "");
 export const STATS_EXPORT_URL = `${API_BASE}/stats/export`;

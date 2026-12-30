@@ -16,6 +16,12 @@ Endpoints
     GET  /stats/export    CSV export of scans for HCI evaluation reports
 """
 
+# Overview: FastAPI ASGI HTTP gateway exposing analysis, streaming, VQA, tracker, STT,
+# feedback, and HCI evaluation export endpoints.
+# Libraries: FastAPI, Pydantic, stdlib (csv, json, statistics, threading, tempfile), plus
+# optional psutil (RSS memory reporting). When USE_MOCK=true, heavy ML modules (models,
+# pipeline -> torch/cv2/onnx) are never imported so UI dev and unit tests stay lightweight.
+
 from __future__ import annotations
 
 import csv
@@ -43,15 +49,18 @@ if not config.USE_MOCK:
     import pipeline
 
 STARTED = time.time()
+# Serializes JSONL appends across concurrent FastAPI worker threads to prevent interleaved lines.
 _log_lock = threading.Lock()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Prepare log storage and kick off non-blocking model preload on server startup."""
     config.LOG_DIR.mkdir(parents=True, exist_ok=True)
     if config.USE_MOCK:
         print("[startup] mock mode: returning enriched canned scenes")
     elif config.PRELOAD_MODELS:
+        # Background thread keeps /health responsive immediately while weights load sequentially.
         print("[startup] loading models in the background (detector -> depth -> OCR -> VLM)")
         models.preload_in_background()
     yield
@@ -59,6 +68,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="SceneVoice backend", version="3.0", lifespan=lifespan)
 
+# Combine explicit CORS_ORIGINS with a localhost regex so dev servers on arbitrary ports work.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,
@@ -66,6 +76,9 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+
+
+# ---- Request schemas (Pydantic validation bounds protect VLM prompts and logs) -----------
 
 
 class AnalyzeRequest(BaseModel):
@@ -87,7 +100,11 @@ class FeedbackRequest(BaseModel):
     comment: Optional[str] = Field(None, max_length=500)
 
 
+# ---- Evaluation logging & system telemetry helpers ----------------------------------------
+
+
 def _append_log(name: str, record: dict) -> None:
+    """Thread-safely append one UTC-timestamped JSON record to logs/<name>."""
     record = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **record}
     with _log_lock:
         config.LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -96,6 +113,7 @@ def _append_log(name: str, record: dict) -> None:
 
 
 def _read_log(name: str) -> list[dict]:
+    """Read a JSONL log file, silently skipping any truncated or malformed lines."""
     path = config.LOG_DIR / name
     if not path.exists():
         return []
@@ -110,6 +128,7 @@ def _read_log(name: str) -> list[dict]:
 
 
 def _log_scan(result: dict) -> None:
+    """Persist non-live scan telemetry to scans.jsonl for /stats and HCI CSV export."""
     if result.get("tasks") == ["objects"]:  # live-mode polling is not logged
         return
     _append_log(
@@ -131,6 +150,7 @@ def _log_scan(result: dict) -> None:
 
 
 def _memory_mb() -> Optional[int]:
+    """Return current process RSS in MiB when psutil is installed, else None."""
     try:
         import psutil
 
@@ -139,8 +159,12 @@ def _memory_mb() -> Optional[int]:
         return None
 
 
+# ---- Core API endpoints -------------------------------------------------------------------
+
+
 @app.get("/")
 def root():
+    """Return basic service metadata and key route paths."""
     return {
         "service": "SceneVoice backend",
         "version": "3.0",
@@ -153,6 +177,7 @@ def root():
 
 @app.get("/health")
 def health():
+    """Expose liveness, uptime, RAM usage, per-model slot states, and dHash cache stats."""
     base = {
         "status": "ok",
         "version": "3.0",
@@ -167,6 +192,7 @@ def health():
 
 @app.post("/analyze")
 def analyze(request: Optional[AnalyzeRequest] = None):
+    """Run synchronous one-shot analysis; maps ImageError->400 and ModelUnavailable->503."""
     request = request or AnalyzeRequest()
     if config.USE_MOCK:
         result = mock.next_scene(live=request.live, question=request.question)
@@ -189,6 +215,7 @@ def analyze(request: Optional[AnalyzeRequest] = None):
 
 @app.post("/analyze/stream")
 def analyze_stream(request: AnalyzeRequest):
+    """Stream newline-delimited JSON (meta -> objects -> text -> final) for early audio alerts."""
     def generate():
         try:
             iterator = (
@@ -205,11 +232,14 @@ def analyze_stream(request: AnalyzeRequest):
             for payload in iterator:
                 if payload.get("event") == "final":
                     _log_scan(payload)
+                # Compact separators minimize wire size per streamed event.
                 yield json.dumps(payload, separators=(",", ":")) + "\n"
         except Exception as error:
+            # HTTP headers are already sent once streaming starts, so errors emit an NDJSON event.
             status_code = 400 if (not config.USE_MOCK and isinstance(error, pipeline.ImageError)) else 503
             yield json.dumps({"event": "error", "status": status_code, "detail": str(error)}) + "\n"
 
+    # Disable proxy buffering (X-Accel-Buffering) and caching so each stage flushes immediately.
     return StreamingResponse(
         generate(),
         media_type="application/x-ndjson",
@@ -219,6 +249,8 @@ def analyze_stream(request: AnalyzeRequest):
 
 @app.post("/ask")
 def ask(request: AskRequest):
+    """Run grounded Visual Q&A; executes objects + OCR server-side to ground the VLM prompt."""
+    # Note: AskRequest accepts only image + question (detection/OCR always run fresh/from cache here).
     if config.USE_MOCK:
         return mock.next_scene(question=request.question)
     try:
@@ -233,6 +265,7 @@ def ask(request: AskRequest):
 
 @app.post("/tracker/reset")
 def tracker_reset():
+    """Clear live-mode SceneTracker tracks and IDs (e.g., when restarting camera capture)."""
     if config.USE_MOCK:
         mock.reset_tracker()
     else:
@@ -251,6 +284,7 @@ async def transcribe(request: Request):
         return {"text": "describe", "engine": "mock"}
     if not config.STT_ENABLED:
         raise HTTPException(status_code=503, detail="Offline speech-to-text is disabled in config.")
+    # STT is skipped during startup preload; wait up to 45 s on first voice request.
     slot = models.SLOTS.get("stt")
     model = slot.get(wait_s=45) if slot else None
     if model is None:
@@ -265,10 +299,12 @@ async def transcribe(request: Request):
     suffix = ".wav" if "wav" in ctype else ".ogg" if "ogg" in ctype else ".mp3" if "mpeg" in ctype or "mp3" in ctype else ".webm"
     tmp_path = None
     try:
+        # faster-whisper decodes via file path/PyAV; always unlink the temp file in finally.
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as handle:
             handle.write(data)
             tmp_path = handle.name
         started = time.perf_counter()
+        # beam_size=1 (greedy) + vad_filter=True (skip silence) keep CPU transcription fast.
         with slot.run_lock:
             segments, _ = model.transcribe(tmp_path, beam_size=1, vad_filter=True, language="en")
             transcript = " ".join(seg.text.strip() for seg in segments).strip()
@@ -285,13 +321,18 @@ async def transcribe(request: Request):
                 pass
 
 
+# ---- HCI evaluation & reporting endpoints -------------------------------------------------
+
+
 @app.post("/feedback")
 def feedback(request: FeedbackRequest):
+    """Record a thumbs-up/down usability rating keyed by scan_id in feedback.jsonl."""
     _append_log("feedback.jsonl", request.model_dump())
     return {"ok": True}
 
 
 def _summary(values: list[int]) -> Optional[dict]:
+    """Compute mean, median, and nearest-rank p95 latency (CPU times are right-skewed)."""
     if not values:
         return None
     ordered = sorted(values)
@@ -301,6 +342,7 @@ def _summary(values: list[int]) -> Optional[dict]:
 
 @app.get("/stats")
 def stats():
+    """Aggregate cache hit rate, OCR gate savings, CLAHE usage, stage latencies, and feedback."""
     scans = _read_log("scans.jsonl")
     ratings: dict[str, bool] = {}
     for row in _read_log("feedback.jsonl"):
@@ -333,6 +375,7 @@ def stats():
 
 @app.get("/stats/export")
 def stats_export():
+    """Export joined scan telemetry and usability ratings as a downloadable HCI report CSV."""
     scans = _read_log("scans.jsonl")
     ratings = {row.get("scan_id"): bool(row.get("helpful")) for row in _read_log("feedback.jsonl")}
     buf = io.StringIO()

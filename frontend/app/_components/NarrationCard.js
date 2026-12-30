@@ -1,9 +1,15 @@
 "use client";
 
+/**
+ * Primary spoken/visual output card showing the active scene narration (or initial framing tips),
+ * speaking waveform indicator, model-source badge, live alert line, status bar, and feedback/copy actions.
+ */
+
 import { useState } from "react";
 import { AlertTriangle, Check, Copy, Lightbulb, Loader2, Radio, Sparkles, ThumbsDown, ThumbsUp, Volume2, Wand2 } from "lucide-react";
 import { Badge, SectionTitle, cx } from "./ui";
 
+// CSS-animated equalizer bars (`voice-bar` pauses automatically under reduced-motion preferences).
 function VoiceBars({ active, paused }) {
   return (
     <span aria-hidden="true" className="flex h-5 items-center gap-[3px]">
@@ -18,6 +24,7 @@ function VoiceBars({ active, paused }) {
   );
 }
 
+// Indicates narration provenance so users know whether text came from the VLM, mock data, or deterministic fallback.
 function sourceBadge(result) {
   if (!result) return null;
   if (result.source?.startsWith("vlm")) {
